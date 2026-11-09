@@ -163,6 +163,11 @@ func (m *Manager) ProbeAll(ctx context.Context) []KeyState {
 		}
 		// Only the materialized keys are checked: they are the ones with a listener, and a
 		// key nobody has tried yet must stay unknown rather than be written down as broken.
+		probePath, httpProbe := carrierProbePaths[carrierType]
+		if httpProbe {
+			out = append(out, m.probeCarrierPath(ctx, carrierType, pool, hosts[0], probePath)...)
+			continue
+		}
 		for _, snap := range pool.Snapshots() {
 			k := Key{ID: snap.ID, Name: snap.Label}
 			ok := false
@@ -197,6 +202,50 @@ func (m *Manager) ProbeAll(ctx context.Context) []KeyState {
 			out = append(out, state)
 		}
 	}
+	return out
+}
+
+// httpProbeBatch is how many keys of a provider that refuses by page are checked per round. Each
+// check is a request to the provider through a different exit: asking about every key of a public
+// subscription at once makes the exits throttle, and the keys that carry the other carriers suffer
+// with them.
+const httpProbeBatch = 12
+
+// probeCarrierPath checks the next few keys against the page the provider actually uses. The rest
+// keep whatever the last round found, so the pool is never left guessing.
+func (m *Manager) probeCarrierPath(ctx context.Context, carrierType string, pool *Pool, host, path string) []KeyState {
+	snaps := pool.Snapshots()
+	sort.Slice(snaps, func(i, j int) bool { return snaps[i].ID < snaps[j].ID })
+	n := len(snaps)
+	if n == 0 {
+		return nil
+	}
+	key := "http:" + carrierType
+	m.mu.Lock()
+	if m.cursor == nil {
+		m.cursor = map[string]int{}
+	}
+	start := m.cursor[key] % n
+	m.mu.Unlock()
+
+	out := make([]KeyState, 0, httpProbeBatch)
+	next := start
+	for i := 0; i < n && len(out) < httpProbeBatch; i++ {
+		idx := (start + i) % n
+		next = idx + 1
+		snap := snaps[idx]
+		probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		took, err := pool.ProbeKeyHTTP(probeCtx, snap.ID, host+":443", path)
+		cancel()
+		state := KeyState{ID: snap.ID, Carrier: carrierType, OK: err == nil, Latency: took, CheckedAt: time.Now()}
+		if err != nil {
+			state.Error = err.Error()
+		}
+		out = append(out, state)
+	}
+	m.mu.Lock()
+	m.cursor[key] = next
+	m.mu.Unlock()
 	return out
 }
 

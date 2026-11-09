@@ -27,6 +27,14 @@ var carrierHostTable = map[string][]string{
 	},
 }
 
+// carrierProbePaths is the page a carrier's key is checked against, for providers that answer
+// their front page for every address and refuse only the page the carrier uses. A plain TCP/TLS
+// check passes on an address the provider blocks, so the pool keeps calling such a key healthy and
+// spreads work over exits that cannot carry it.
+var carrierProbePaths = map[string]string{
+	"cupsonline": "/live-coding/",
+}
+
 func (r *Router) LoadCarrierHosts() {
 	for carrierType, hosts := range carrierHostTable {
 		for _, host := range hosts {
