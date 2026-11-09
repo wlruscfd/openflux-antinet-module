@@ -9,7 +9,7 @@ import (
 // verifiedCarriers are the carriers whose provider limits how often one address may ask. They do
 // not use every key of their pool: only keys that passed a check against the provider lately are
 // dialed through, and the check itself is slow and goes round the keys a few at a time.
-var verifiedCarriers = map[string]bool{"avito": true}
+var verifiedCarriers = map[string]bool{"avito": true, "cupsonline": true}
 
 const (
 	// carouselEvery is how often a verified carrier's keys are looked at.
@@ -47,6 +47,12 @@ func (m *Manager) probeCarousel(ctx context.Context, carrierType string, pool *P
 	if n == 0 {
 		return nil
 	}
+	// The page a carrier is judged by: the provider's front page answers any address, so a
+	// carrier that refuses by page names the page it actually uses.
+	path := "/"
+	if p, ok := carrierProbePaths[carrierType]; ok {
+		path = p
+	}
 	start %= n
 	out := make([]KeyState, 0, carouselBatch)
 	next := start
@@ -58,7 +64,7 @@ func (m *Manager) probeCarousel(ctx context.Context, carrierType string, pool *P
 			continue
 		}
 		probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		took, err := pool.ProbeKeyHTTP(probeCtx, id, hosts[0]+":443", "/")
+		took, err := pool.ProbeKeyHTTP(probeCtx, id, hosts[0]+":443", path)
 		cancel()
 		state := KeyState{ID: id, Carrier: carrierType, OK: err == nil, Latency: took, CheckedAt: time.Now()}
 		if err != nil {

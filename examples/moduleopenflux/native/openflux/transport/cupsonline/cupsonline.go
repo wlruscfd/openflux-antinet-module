@@ -208,6 +208,16 @@ func authorize(ctx context.Context, roomURL string, session *http.Client) (*cups
 		}
 	}
 
+	// The provider refuses the room page at the HTTP level, and that refusal never reaches the
+	// dialer: the socket opens, the request goes out, the answer is an EOF or a 403. Naming the
+	// subject here is what lets the refusal cool the proxy that carried it - without it the
+	// subject stays pinned to an exit the provider blocks and the rooms are unreachable forever.
+	if _, hasHint := transport.DialHintFrom(ctx); !hasHint {
+		if u, perr := url.Parse(roomURL); perr == nil && u.Hostname() != "" {
+			ctx = transport.WithDialHint(ctx, transport.DialHint{Subject: "cupsonline|" + u.Hostname() + ":443"})
+		}
+	}
+
 	req, _ := http.NewRequestWithContext(ctx, "GET", roomURL, nil)
 	req.Header.Set("User-Agent", cupsUA)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
@@ -215,6 +225,7 @@ func authorize(ctx context.Context, roomURL string, session *http.Client) (*cups
 
 	resp, err := client.Do(req)
 	if err != nil {
+		transport.ReportDial(ctx, err)
 		return nil, fmt.Errorf("GET room: %w", err)
 	}
 	body, _ := io.ReadAll(resp.Body)
@@ -223,6 +234,7 @@ func authorize(ctx context.Context, roomURL string, session *http.Client) (*cups
 		return nil, fmt.Errorf("%w: GET room status %d", errRoomGone, resp.StatusCode)
 	}
 	if resp.StatusCode != 200 {
+		transport.ReportDial(ctx, fmt.Errorf("room page status %d", resp.StatusCode))
 		return nil, fmt.Errorf("GET room status %d", resp.StatusCode)
 	}
 

@@ -183,9 +183,9 @@ func (r *Router) Dial(ctx context.Context, network, address string, direct trans
 	if pool == nil || pool.Len() == 0 {
 		return direct(ctx, network, address)
 	}
-	if pool.VerifiedOnly() && !pool.HasVerified() {
-		return direct(ctx, network, address)
-	}
+	// A pool whose keys are not verified right now still beats the node's own address for a
+	// provider that refuses that address: the pool tries the key closest to being healthy,
+	// while a direct dial is the one certain to fail.
 	subject := carrierType + "|" + address
 	if hint, ok := transport.DialHintFrom(ctx); ok {
 		subject = carrierType + "|" + hint.Subject
