@@ -1,0 +1,14 @@
+[core]
+	repositoryformatversion = 0
+	filemode = false
+	bare = false
+	symlinks = false
+	ignorecase = true
+	worktree = D:\\acheck\\OpenFlux-main\\openflux-antinet-module\\examples\\moduleopenflux\\native\\openflux
+	autocrlf = true
+[user]
+	name = sidylink2
+	email = 327573261+wlruscfd@users.noreply.github.com
+[remote "origin"]
+	url = https://github.com/wlruscfd/openflux-server
+	fetch = +refs/heads/*:refs/remotes/origin/*

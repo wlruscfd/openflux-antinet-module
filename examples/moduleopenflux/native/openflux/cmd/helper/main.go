@@ -36,6 +36,8 @@ import (
 	"github.com/p1neappleXpress/OpenFlux/transport/cupsonline"
 	"github.com/p1neappleXpress/OpenFlux/transport/mailru"
 	"github.com/p1neappleXpress/OpenFlux/transport/mts"
+	"github.com/p1neappleXpress/OpenFlux/transport/registry"
+	"github.com/p1neappleXpress/OpenFlux/transport/script"
 	"github.com/p1neappleXpress/OpenFlux/transport/oneme"
 	"github.com/p1neappleXpress/OpenFlux/transport/yandex"
 	"github.com/p1neappleXpress/OpenFlux/utils"
@@ -78,6 +80,8 @@ const (
 	transportMTS      = "mts"
 	transportTelemost = "telemost"
 	transportCups     = "cupsonline"
+	transportScript   = "script"
+	transportBitrix   = "bitrix-call"
 	transportMulti    = "yandex_multistream"
 	defaultDialSec    = 15
 	defaultKeepSec    = 10
@@ -263,7 +267,7 @@ func parseOpenFluxLink(raw string) (openFluxLink, error) {
 	l.KeyToken = strings.TrimSpace(q.Get("key"))
 	l.E2E = parseBoolParam(q.Get("e2e"))
 	switch {
-	case isDocTransport(l.Transport):
+	case isDocTransport(l.Transport) || l.Transport == transportScript || l.Transport == transportBitrix:
 		l.URL = strings.TrimSpace(q.Get("url"))
 		if l.URL == "" {
 			return l, fmt.Errorf("%s: missing url=", l.Transport)
@@ -284,6 +288,11 @@ func parseOpenFluxLink(raw string) (openFluxLink, error) {
 			return l, fmt.Errorf("%s: missing or malformed uid=", transportOneMe)
 		}
 		l.UID = uid
+	case l.Transport == transportScript || l.Transport == transportBitrix:
+		l.URL = strings.TrimSpace(q.Get("url"))
+		if l.URL == "" {
+			return l, fmt.Errorf("%s: missing url=", l.Transport)
+		}
 	default:
 		return l, fmt.Errorf("unknown transport %q (want %s|%s|%s|%s|%s|%s|%s|%s|%s)", l.Transport,
 			transportYandex, transportVolga, transportMailru, transportBoards, transportMTS, transportTelemost, transportCups, transportMulti, transportOneMe)
@@ -321,7 +330,7 @@ func decodeImportLink(q url.Values) (openFluxLink, error) {
 	switch {
 	case isDocTransport(l.Transport):
 		l.URL = str("doc_url")
-		if l.URL == "" {
+		if l.URL == "" && l.Transport != transportScript && l.Transport != transportBitrix {
 			return l, fmt.Errorf("import: missing doc_url")
 		}
 	case l.Transport == transportMulti:
@@ -555,7 +564,7 @@ func realMain(configContent, resolversPath, profileDir, protectPath string, list
 	}
 
 	mode := parseCaptchaMode(cfg["SETTING_captchaMode"])
-	built, err := buildTransport(link, tcfg, mode)
+	built, err := buildTransport(link, tcfg, mode, profileDir)
 	if err != nil {
 		emitLog(s.badLinkFmt, err)
 		emitStatus(statusFatal, "bad link")
@@ -702,7 +711,7 @@ func (r reconnectHandover) Handover() { transport.ForceReconnect(r.t) }
 // buildTransport повторяет сборку клиента openflux-server (mobile.buildTransport): способ упаковки
 // и шифрования обязан совпасть с тем, что ждёт exit-node для этого ключа, иначе транспорт поднимется,
 // а кадры друг друга стороны разобрать не смогут.
-func buildTransport(link openFluxLink, tcfg transport.TransportConfig, mode captchaMode) (builtTransport, error) {
+func buildTransport(link openFluxLink, tcfg transport.TransportConfig, mode captchaMode, profileDir string) (builtTransport, error) {
 	e2e := link.E2E && link.KeyToken != ""
 	wrapGeneric := func(inner transport.Transport) transport.Transport {
 		if e2e {
@@ -763,6 +772,24 @@ func buildTransport(link openFluxLink, tcfg transport.TransportConfig, mode capt
 	case transportOneMe:
 		ot := oneme.NewOneMeTransport(false, link.Token, link.UID, tcfg)
 		return builtTransport{trans: wrapGeneric(ot), handover: ot}, nil
+	case transportScript, transportBitrix:
+		// script transports (bitrix-call and friends): the binary carries no native
+		// code for them - the signed package comes from the transports catalog and
+		// the goja engine inside transport/script runs it.
+		path, err := ensureScriptPackage(link.Transport, profileDir)
+		if err != nil {
+			return builtTransport{}, err
+		}
+		params := map[string]interface{}{
+			"path":   path,
+			"pubkey": script.ForkKeyHex,
+			"name":   link.Transport,
+		}
+		tr, err := registry.New(link.Transport, link.URL, params, registry.Options{Base: tcfg})
+		if err != nil {
+			return builtTransport{}, err
+		}
+		return builtTransport{trans: wrapGeneric(tr), handover: reconnectHandover{tr}}, nil
 	}
 	return builtTransport{}, fmt.Errorf("unsupported transport %q", link.Transport)
 }

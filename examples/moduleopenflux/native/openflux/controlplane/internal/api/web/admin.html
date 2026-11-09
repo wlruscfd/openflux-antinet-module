@@ -1,0 +1,629 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Панель управления OpenFlux</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0a0e16;
+    --panel: #121826;
+    --panel-2: #171f30;
+    --panel-border: #262f42;
+    --text: #e8ecf4;
+    --muted: #8993a8;
+    --accent: #5b8def;
+    --accent-strong: #7ba2f5;
+    --accent-contrast: #071224;
+    --danger: #ef5a5a;
+    --danger-strong: #f47474;
+    --danger-contrast: #2a0a0a;
+    --warn: #e0ac2b;
+    --radius: 14px;
+    --radius-sm: 9px;
+    --shadow: 0 1px 2px rgba(0,0,0,.35), 0 12px 28px -12px rgba(0,0,0,.55);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    color: var(--text);
+    background:
+      radial-gradient(1100px 520px at 12% -12%, rgba(91,141,239,.10), transparent 60%),
+      radial-gradient(900px 480px at 100% 0%, rgba(91,141,239,.06), transparent 55%),
+      var(--bg);
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 18px 28px;
+    border-bottom: 1px solid var(--panel-border);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand-mark {
+    width: 26px; height: 26px; border-radius: 8px; flex: none;
+    background: linear-gradient(135deg, var(--accent), #8f6ff5);
+    box-shadow: 0 4px 14px -4px rgba(91,141,239,.65);
+  }
+  header h1 { font-size: 17px; margin: 0; letter-spacing: 0.01em; font-weight: 650; }
+  header h1 span { color: var(--accent); }
+  main { max-width: 980px; margin: 0 auto; padding: 28px 24px 60px; }
+  .hidden { display: none !important; }
+
+  /* --- login --- */
+  #login-view {
+    max-width: 420px;
+    margin: 12vh auto 0;
+    padding: 30px;
+    background: var(--panel);
+    border: 1px solid var(--panel-border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+  }
+  #login-view .brand { margin-bottom: 18px; }
+  #login-view h2 { margin: 0 0 8px; font-size: 19px; }
+  #login-view p { color: var(--muted); font-size: 13px; line-height: 1.55; margin: 0 0 4px; }
+  #login-view code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    background: var(--panel-2); border: 1px solid var(--panel-border);
+    border-radius: 4px; padding: 1px 5px; font-size: 12px;
+  }
+
+  label { display: block; font-size: 12px; color: var(--muted); margin: 14px 0 6px; font-weight: 500; }
+  input, select, textarea {
+    width: 100%;
+    padding: 10px 12px;
+    background: #0d131f;
+    border: 1px solid var(--panel-border);
+    border-radius: var(--radius-sm);
+    color: var(--text);
+    font-size: 14px;
+    font-family: inherit;
+    resize: vertical;
+    box-shadow: inset 0 1px 2px rgba(0,0,0,.25);
+    transition: border-color .15s ease, box-shadow .15s ease;
+  }
+  input::placeholder { color: #56607a; }
+  input:focus, select:focus, textarea:focus {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(91,141,239,.22);
+  }
+
+  button {
+    cursor: pointer;
+    border: none;
+    border-radius: var(--radius-sm);
+    padding: 10px 16px;
+    font-size: 13px;
+    font-weight: 600;
+    background: var(--accent);
+    color: var(--accent-contrast);
+    transition: background .15s ease, transform .08s ease, box-shadow .15s ease, opacity .15s ease;
+  }
+  button:hover { background: var(--accent-strong); }
+  button:active { transform: translateY(1px); }
+  button.secondary { background: var(--panel-2); color: var(--text); border: 1px solid var(--panel-border); }
+  button.secondary:hover { background: #1d2740; border-color: #35405a; }
+  button.danger { background: var(--danger); color: var(--danger-contrast); }
+  button.danger:hover { background: var(--danger-strong); }
+  button.small { padding: 6px 11px; font-size: 12px; }
+  button + button { margin-left: 8px; }
+
+  /* --- tabs --- */
+  nav.tabs { display: flex; gap: 2px; margin-bottom: 24px; border-bottom: 1px solid var(--panel-border); }
+  nav.tabs button {
+    background: none; color: var(--muted); border-radius: 0;
+    padding: 11px 18px; font-weight: 600; font-size: 13.5px;
+    border-bottom: 2px solid transparent; margin-bottom: -1px;
+  }
+  nav.tabs button:hover { background: none; color: var(--text); }
+  nav.tabs button.active { color: var(--accent); border-bottom-color: var(--accent); }
+
+  section.tab { display: none; }
+  section.tab.active { display: block; animation: fade-in .15s ease; }
+  @keyframes fade-in { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: none; } }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--panel-border);
+    border-radius: var(--radius);
+    padding: 22px;
+    margin-bottom: 18px;
+    box-shadow: var(--shadow);
+  }
+  .card h3 { margin: 0 0 14px; font-size: 12.5px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; font-weight: 700; }
+  .card p.hint { margin: -6px 0 14px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+
+  .row { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; }
+  .row > div { flex: 1; min-width: 160px; }
+
+  dl.info { display: grid; grid-template-columns: max-content 1fr; gap: 9px 20px; margin: 0 0 16px; font-size: 13.5px; }
+  dl.info dt { color: var(--muted); }
+  dl.info dd { margin: 0; }
+
+  .table-scroll {
+    overflow-x: auto;
+    border: 1px solid var(--panel-border);
+    border-radius: var(--radius-sm);
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 11px 12px; vertical-align: middle; }
+  thead th { color: var(--muted); font-weight: 700; font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; background: var(--panel-2); }
+  tbody tr { border-top: 1px solid var(--panel-border); transition: background .1s ease; }
+  tbody tr:hover { background: rgba(255,255,255,.02); }
+  td.mono, .mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    max-width: 110px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  td.actions { white-space: nowrap; text-align: right; }
+
+  .badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: .01em; }
+  .badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+  .badge.ok { background: rgba(91,141,239,.14); color: var(--accent-strong); }
+  .badge.off { background: rgba(239,90,90,.14); color: var(--danger); }
+  .badge.warn { background: rgba(224,172,43,.14); color: var(--warn); }
+    .row-deleted td { opacity: .5; }
+    button[disabled] { opacity: .45; cursor: not-allowed; }
+
+  .token-box {
+    display: flex; align-items: center; gap: 10px;
+    background: var(--panel-2); border: 1px solid var(--accent);
+    border-radius: var(--radius-sm); padding: 12px 14px; margin-top: 12px;
+  }
+  .token-box code {
+    flex: 1; word-break: break-all;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px;
+  }
+
+  #toast {
+    position: fixed; bottom: 22px; right: 22px;
+    background: var(--panel); border: 1px solid var(--panel-border); border-left: 3px solid var(--accent);
+    padding: 13px 18px; border-radius: var(--radius-sm); font-size: 13px;
+    box-shadow: var(--shadow);
+    opacity: 0; transform: translateY(8px); transition: all .2s ease;
+    pointer-events: none; max-width: 360px;
+  }
+  #toast.show { opacity: 1; transform: translateY(0); }
+  #toast.error { border-left-color: var(--danger); color: var(--danger); }
+
+  .empty { color: var(--muted); font-size: 13px; padding: 16px 2px; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <div class="brand-mark"></div>
+    <h1>Панель управления Open<span>Flux</span></h1>
+  </div>
+  <button id="logout-btn" class="secondary hidden">Выйти</button>
+</header>
+
+<div id="login-view">
+  <div class="brand"><div class="brand-mark"></div></div>
+  <h2>Вход администратора</h2>
+  <p>Вставьте токен администратора контролплейна (<code>CONTROLPLANE_ADMIN_TOKEN</code>). Он хранится только в этом браузере (localStorage).</p>
+  <label for="login-token">Токен администратора</label>
+  <input id="login-token" type="password" autocomplete="off" placeholder="admin token" />
+  <div style="margin-top:14px"><button id="login-btn">Войти</button></div>
+</div>
+
+<main id="app-view" class="hidden">
+  <nav class="tabs">
+    <button data-tab="keys" class="active">Ключи</button>
+    <button data-tab="settings">Настройки</button>
+  </nav>
+
+  <section id="tab-keys" class="tab active">
+    <div class="card">
+      <h3>Создать ключ</h3>
+      <div class="row">
+        <div><label for="key-label">Название</label><input id="key-label" placeholder="user-42" /></div>
+        <div id="key-docurl-field"><label for="key-docurl">Ссылка на Yandex Docs</label><input id="key-docurl" placeholder="https://docs.yandex.ru/..." /></div>
+        <div id="key-docurls-field" class="hidden">
+          <label for="key-docurls">Ссылки на Yandex Docs (2+, по одной на строку)</label>
+          <textarea id="key-docurls" rows="3" placeholder="https://docs.yandex.ru/a&#10;https://docs.yandex.ru/b"></textarea>
+        </div>
+        <div><label for="key-transport">Транспорт</label>
+          <select id="key-transport">
+            <option value="yandex">yandex</option>
+            <option value="yandex_multistream">yandex_multistream</option>
+            <option value="boards">boards</option>
+            <option value="mailru">mailru</option>
+            <option value="mts">mts</option>
+            <option value="telemost">telemost</option>
+            <option value="cupsonline">cupsonline</option>
+            <option value="volga">volga</option>
+          </select>
+        </div>
+        <div><label for="key-limit">Лимит трафика, ГБ (пусто = без лимита)</label><input id="key-limit" type="number" min="0" /></div>
+        <div><label for="key-owner">Владелец (необязательно)</label><input id="key-owner" placeholder="customer-id" /></div>
+        <div>
+          <label for="key-e2e" style="display:flex;align-items:center;gap:8px;margin-top:32px;cursor:pointer">
+            <input id="key-e2e" type="checkbox" style="width:auto" />
+            E2E-шифрование трафика
+          </label>
+        </div>
+        <div><button id="key-create-btn">Создать</button></div>
+      </div>
+      <div id="key-token-box"></div>
+    </div>
+    <div class="card">
+      <div class="row" style="margin-bottom:12px">
+        <h3 style="margin:0">Ключи</h3>
+        <div style="max-width:220px"><input id="key-filter" placeholder="фильтр по владельцу" /></div>
+        <div><button id="key-filter-btn" class="secondary small">Фильтр</button></div>
+      </div>
+      <div id="keys-table"></div>
+    </div>
+  </section>
+
+  <section id="tab-settings" class="tab">
+    <div class="card">
+      <h3>Нода этого сервера</h3>
+      <div id="node-panel"></div>
+      <div id="node-token-box"></div>
+    </div>
+    <div class="card">
+      <h3>Автоматическая выдача ключей</h3>
+      <p class="hint">Токены для внешних сервисов (например, бота или магазина), которые сами создают ключи через API — вместо того чтобы создавать их здесь вручную.</p>
+      <div class="row">
+        <div><label for="ingest-label">Название</label><input id="ingest-label" placeholder="key-gen-bot" /></div>
+        <div><button id="ingest-create-btn">Создать токен</button></div>
+      </div>
+      <div id="ingest-token-box"></div>
+      <div id="ingest-table" style="margin-top:16px"></div>
+    </div>
+  </section>
+</main>
+
+<div id="toast"></div>
+
+<script>
+(function () {
+  "use strict";
+
+  var TOKEN_KEY = "openflux_admin_token";
+
+  function getToken() { return localStorage.getItem(TOKEN_KEY); }
+  function setToken(t) { localStorage.setItem(TOKEN_KEY, t); }
+  function clearToken() { localStorage.removeItem(TOKEN_KEY); }
+
+  var toastTimer = null;
+  function toast(message, isError) {
+    var el = document.getElementById("toast");
+    el.textContent = message;
+    el.className = isError ? "error show" : "show";
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.className = ""; }, 4000);
+  }
+
+  function api(path, opts) {
+    opts = opts || {};
+    var headers = { "Authorization": "Bearer " + getToken() };
+    if (opts.body) headers["Content-Type"] = "application/json";
+    return fetch(path, {
+      method: opts.method || "GET",
+      headers: headers,
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+    }).then(function (resp) {
+      if (resp.status === 401) {
+        clearToken();
+        showLogin();
+        throw new Error("сессия истекла");
+      }
+      if (resp.status === 204) return null;
+      return resp.json().catch(function () { return null; }).then(function (data) {
+        if (!resp.ok) {
+          var msg = (data && data.error) ? data.error : ("запрос не выполнен (" + resp.status + ")");
+          throw new Error(msg);
+        }
+        return data;
+      });
+    });
+  }
+
+  function escapeHtml(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  // Full IDs are UUIDs - too wide for a table column. Shows a short prefix
+  // (git-SHA style) with the full value in a tooltip and still selectable.
+  function shortId(id) {
+    var s = String(id || "");
+    return '<span class="mono" title="' + escapeHtml(s) + '">' + escapeHtml(s.slice(0, 8)) + "…</span>";
+  }
+
+  function formatBytes(n) {
+    if (n == null) return "—";
+    var units = ["Б", "КБ", "МБ", "ГБ", "ТБ"];
+    var v = Number(n), i = 0;
+    while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+    return v.toFixed(1) + " " + units[i];
+  }
+
+  function formatDate(s) {
+    if (!s) return "—";
+    var d = new Date(s);
+    return isNaN(d.getTime()) ? s : d.toLocaleString("ru-RU");
+  }
+
+  function copyBox(label, value) {
+    var id = "copy-" + Math.random().toString(36).slice(2);
+    return (
+      '<div class="token-box">' +
+      "<div><strong>" + escapeHtml(label) + ":</strong> показывается один раз — сохраните его сейчас.<br/>" +
+      '<code id="' + id + '">' + escapeHtml(value) + "</code></div>" +
+      '<button class="secondary small" onclick="navigator.clipboard.writeText(document.getElementById(\'' + id + "').textContent).then(function(){window.__ofToast('Скопировано')})\">Скопировать</button>" +
+      "</div>"
+    );
+  }
+  window.__ofToast = function (m) { toast(m); };
+
+  // ---------- Node ----------
+  // This panel belongs to one deployed server, which install.sh registers
+  // as exactly one exit node - so unlike a general fleet-management UI,
+  // this only ever shows/manages that single node (the first one the API
+  // returns). Running several exit nodes against one controlplane is still
+  // possible for advanced setups, just via the curl API, not this panel.
+  function loadNode() {
+    api("/v1/admin/nodes").then(function (nodes) {
+      var node = nodes && nodes.length ? nodes[0] : null;
+      var el = document.getElementById("node-panel");
+      if (!node) {
+        el.innerHTML =
+          '<p class="empty">Нода ещё не зарегистрирована на этом сервере.</p>' +
+          '<div class="row">' +
+          '<div><label for="node-name">Название</label><input id="node-name" placeholder="node-1" value="node-1" /></div>' +
+          '<div><label for="node-maxkeys">Макс. ключей</label><input id="node-maxkeys" type="number" value="500" /></div>' +
+          '<div><button id="node-create-btn">Зарегистрировать ноду</button></div>' +
+          "</div>";
+        document.getElementById("node-create-btn").addEventListener("click", function () {
+          var name = document.getElementById("node-name").value.trim() || "node-1";
+          var maxKeys = parseInt(document.getElementById("node-maxkeys").value, 10) || 500;
+          api("/v1/admin/nodes", { method: "POST", body: { name: name, max_keys: maxKeys } })
+            .then(function (r) {
+              document.getElementById("node-token-box").innerHTML = copyBox("Токен ноды", r.token);
+              toast("Нода зарегистрирована");
+              loadNode();
+            }).catch(function (e) { toast(e.message, true); });
+        });
+        return;
+      }
+      el.innerHTML =
+        '<dl class="info">' +
+        "<dt>Название</dt><dd>" + escapeHtml(node.Name) + "</dd>" +
+        '<dt>Статус</dt><dd><span class="badge ' + (node.Status === "active" ? "ok" : "off") + '">' +
+        (node.Status === "active" ? "активна" : escapeHtml(node.Status)) + "</span></dd>" +
+        "<dt>Лимит ключей</dt><dd>" + node.MaxKeys + "</dd>" +
+        "<dt>Последняя активность</dt><dd>" + formatDate(node.LastHeartbeatAt) + "</dd>" +
+        "</dl>" +
+        '<button class="secondary small" id="node-rotate-btn">Обновить токен</button>';
+      document.getElementById("node-rotate-btn").addEventListener("click", function () {
+        if (!confirm("Обновить токен этой ноды? Старый токен перестанет работать немедленно.")) return;
+        api("/v1/admin/nodes/" + node.ID + "/rotate-token", { method: "POST" })
+          .then(function (r) {
+            document.getElementById("node-token-box").innerHTML = copyBox("Новый токен ноды", r.token);
+            toast("Токен обновлён");
+          }).catch(function (e) { toast(e.message, true); });
+      });
+    }).catch(function (e) { toast(e.message, true); });
+  }
+
+  // ---------- Keys ----------
+  function loadKeys(ownerRef) {
+    var qs = ownerRef ? ("?owner_ref=" + encodeURIComponent(ownerRef)) : "";
+    api("/v1/admin/keys" + qs).then(function (keys) {
+      var el = document.getElementById("keys-table");
+      if (!keys || keys.length === 0) { el.innerHTML = '<div class="empty">Пока нет ключей.</div>'; return; }
+var rows = keys.map(function (k) {
+        var used = formatBytes((k.BytesSentTotal || 0) + (k.BytesReceivedTotal || 0));
+        var limit = k.TrafficLimitBytes != null ? formatBytes(k.TrafficLimitBytes) : "без лимита";
+        var gone = !!k.DeletedAt;
+        var badge = gone
+          ? '<span class="badge off">удалён</span>'
+          : '<span class="badge ' + (k.Enabled ? "ok" : "off") + '">' + (k.Enabled ? "активен" : "отключён") + '</span>';
+        var actions = gone
+          ? '<button class="secondary small" disabled>удалён</button>'
+          : '<button class="secondary small" data-toggle="' + k.ID + '" data-enabled="' + k.Enabled + '">' + (k.Enabled ? "Отключить" : "Включить") + "</button>" +
+            '<button class="secondary small" data-rotate="' + k.ID + '">Сменить токен</button>' +
+            '<button class="danger small" data-delete="' + k.ID + '">Удалить</button>';
+        return (
+          "<tr" + (gone ? ' class="row-deleted"' : "") + "><td>" + escapeHtml(k.Label || "(без названия)") + "</td><td>" + shortId(k.ID) + "</td>" +
+          "<td>" + escapeHtml(k.Transport) + "</td>" +
+          "<td>" + badge + "</td>" +
+          "<td>" + used + " / " + limit + "</td>" +
+          "<td>" + escapeHtml(k.OwnerRef || "-") + "</td>" +
+          '<td class="actions">' + actions + "</td></tr>"
+        );
+      }).join("");
+      el.innerHTML =
+        '<div class="table-scroll"><table><thead><tr><th>Название</th><th>ID</th><th>Транспорт</th><th>Статус</th><th>Трафик</th><th>Владелец</th><th></th></tr></thead><tbody>' +
+        rows + "</tbody></table></div>";
+      el.querySelectorAll("[data-toggle]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var enable = btn.getAttribute("data-enabled") !== "true";
+          api("/v1/admin/keys/" + btn.getAttribute("data-toggle") + "/" + (enable ? "enable" : "disable"), { method: "POST" })
+            .then(function () { toast(enable ? "Ключ включён" : "Ключ отключён"); loadKeys(ownerRef); })
+            .catch(function (e) { toast(e.message, true); });
+        });
+      });
+      el.querySelectorAll("[data-rotate]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          if (!confirm("Обновить токен этого ключа? Старый токен перестанет работать немедленно.")) return;
+          api("/v1/admin/keys/" + btn.getAttribute("data-rotate") + "/rotate-token", { method: "POST" })
+            .then(function (r) {
+              var boxes = copyBox("Токен ключа", r.token);
+              if (r.deep_link) {
+                boxes += copyBox("Ссылка для приложения", r.deep_link);
+              }
+              document.getElementById("key-token-box").innerHTML = boxes;
+              toast("Токен обновлён");
+            })
+            .catch(function (e) { toast(e.message, true); });
+        });
+      });
+      el.querySelectorAll("[data-delete]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          if (!confirm("Удалить этот ключ навсегда?")) return;
+          api("/v1/admin/keys/" + btn.getAttribute("data-delete"), { method: "DELETE" })
+            .then(function () { toast("Ключ удалён"); loadKeys(ownerRef); })
+            .catch(function (e) { toast(e.message, true); });
+        });
+      });
+    }).catch(function (e) { toast(e.message, true); });
+  }
+
+  // yandex_multistream takes 2+ doc_urls instead of one doc_url - swap
+  // which field is visible so the request body only ever carries the one
+  // that matches the selected transport.
+  function updateDocUrlFields() {
+    var multistream = document.getElementById("key-transport").value === "yandex_multistream";
+    document.getElementById("key-docurl-field").classList.toggle("hidden", multistream);
+    document.getElementById("key-docurls-field").classList.toggle("hidden", !multistream);
+  }
+  document.getElementById("key-transport").addEventListener("change", updateDocUrlFields);
+  updateDocUrlFields();
+
+  document.getElementById("key-create-btn").addEventListener("click", function () {
+    var label = document.getElementById("key-label").value.trim();
+    var transport = document.getElementById("key-transport").value;
+    var limitGb = document.getElementById("key-limit").value;
+    var owner = document.getElementById("key-owner").value.trim();
+    var e2e = document.getElementById("key-e2e").checked;
+    var body = { label: label, transport: transport, owner_ref: owner, e2e_encryption: e2e };
+    if (transport === "yandex_multistream") {
+      var docUrls = document.getElementById("key-docurls").value.split("\n")
+        .map(function (s) { return s.trim(); }).filter(function (s) { return s; });
+      if (docUrls.length < 2) { toast("Нужно 2+ ссылки на Yandex Docs, по одной на строку", true); return; }
+      body.doc_urls = docUrls;
+    } else {
+      var docUrl = document.getElementById("key-docurl").value.trim();
+      if (!docUrl) { toast("Нужна ссылка на Yandex Docs", true); return; }
+      body.doc_url = docUrl;
+    }
+    if (limitGb) body.traffic_limit_bytes = Math.round(parseFloat(limitGb) * 1024 * 1024 * 1024);
+    api("/v1/admin/keys", { method: "POST", body: body })
+      .then(function (r) {
+        var boxes = copyBox("Токен ключа", r.token);
+        if (r.deep_link) {
+          boxes += copyBox("Ссылка для приложения", r.deep_link);
+        }
+        document.getElementById("key-token-box").innerHTML = boxes;
+        document.getElementById("key-label").value = "";
+        document.getElementById("key-docurl").value = "";
+        document.getElementById("key-docurls").value = "";
+        document.getElementById("key-limit").value = "";
+        document.getElementById("key-owner").value = "";
+        document.getElementById("key-e2e").checked = false;
+        toast("Ключ создан");
+        loadKeys();
+      }).catch(function (e) { toast(e.message, true); });
+  });
+  document.getElementById("key-filter-btn").addEventListener("click", function () {
+    loadKeys(document.getElementById("key-filter").value.trim());
+  });
+
+  // ---------- Ingest tokens ----------
+  function loadIngestTokens() {
+    api("/v1/admin/ingest-tokens").then(function (tokens) {
+      var el = document.getElementById("ingest-table");
+      if (!tokens || tokens.length === 0) { el.innerHTML = '<div class="empty">Пока нет токенов.</div>'; return; }
+      var rows = tokens.map(function (t) {
+        return (
+          "<tr><td>" + escapeHtml(t.Label || "(без названия)") + "</td><td>" + shortId(t.ID) + "</td>" +
+          '<td><span class="badge ' + (t.Enabled ? "ok" : "off") + '">' + (t.Enabled ? "включён" : "отключён") + "</span></td>" +
+          "<td>" + formatDate(t.CreatedAt) + "</td>" +
+          '<td class="actions"><button class="secondary small" data-toggle="' + t.ID + '" data-enabled="' + t.Enabled + '">' +
+          (t.Enabled ? "Отключить" : "Включить") + "</button></td></tr>"
+        );
+      }).join("");
+      el.innerHTML =
+        '<div class="table-scroll"><table><thead><tr><th>Название</th><th>ID</th><th>Статус</th><th>Создан</th><th></th></tr></thead><tbody>' +
+        rows + "</tbody></table></div>";
+      el.querySelectorAll("[data-toggle]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var enable = btn.getAttribute("data-enabled") !== "true";
+          api("/v1/admin/ingest-tokens/" + btn.getAttribute("data-toggle") + "/" + (enable ? "enable" : "disable"), { method: "POST" })
+            .then(function () { toast(enable ? "Токен включён" : "Токен отключён"); loadIngestTokens(); })
+            .catch(function (e) { toast(e.message, true); });
+        });
+      });
+    }).catch(function (e) { toast(e.message, true); });
+  }
+
+  document.getElementById("ingest-create-btn").addEventListener("click", function () {
+    var label = document.getElementById("ingest-label").value.trim();
+    api("/v1/admin/ingest-tokens", { method: "POST", body: { label: label, scope: "keys:write" } })
+      .then(function (r) {
+        document.getElementById("ingest-token-box").innerHTML = copyBox("Токен для интеграции", r.token);
+        document.getElementById("ingest-label").value = "";
+        toast("Токен создан");
+        loadIngestTokens();
+      }).catch(function (e) { toast(e.message, true); });
+  });
+
+  // ---------- Tabs ----------
+  document.querySelectorAll("nav.tabs button").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      document.querySelectorAll("nav.tabs button").forEach(function (b) { b.classList.remove("active"); });
+      document.querySelectorAll("section.tab").forEach(function (s) { s.classList.remove("active"); });
+      btn.classList.add("active");
+      document.getElementById("tab-" + btn.getAttribute("data-tab")).classList.add("active");
+    });
+  });
+
+  // ---------- Login ----------
+  function showApp() {
+    document.getElementById("login-view").classList.add("hidden");
+    document.getElementById("app-view").classList.remove("hidden");
+    document.getElementById("logout-btn").classList.remove("hidden");
+    loadKeys();
+    loadNode();
+    loadIngestTokens();
+  }
+  function showLogin() {
+    document.getElementById("login-view").classList.remove("hidden");
+    document.getElementById("app-view").classList.add("hidden");
+    document.getElementById("logout-btn").classList.add("hidden");
+  }
+
+  document.getElementById("login-btn").addEventListener("click", function () {
+    var t = document.getElementById("login-token").value.trim();
+    if (!t) return;
+    setToken(t);
+    // Confirm the token actually works before declaring success.
+    api("/v1/admin/nodes").then(function () { showApp(); }).catch(function () {
+      clearToken();
+      toast("Неверный токен администратора", true);
+    });
+  });
+  document.getElementById("login-token").addEventListener("keydown", function (e) {
+    if (e.key === "Enter") document.getElementById("login-btn").click();
+  });
+  document.getElementById("logout-btn").addEventListener("click", function () {
+    clearToken();
+    showLogin();
+  });
+
+  if (getToken()) {
+    api("/v1/admin/nodes").then(function () { showApp(); }).catch(function () { showLogin(); });
+  } else {
+    showLogin();
+  }
+})();
+</script>
+</body>
+</html>

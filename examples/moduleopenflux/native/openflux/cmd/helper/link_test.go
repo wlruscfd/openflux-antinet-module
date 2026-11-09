@@ -167,7 +167,7 @@ func TestBuildTransportShapes(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			b, err := buildTransport(tc.link, cfg, captchaAuto)
+			b, err := buildTransport(tc.link, cfg, captchaAuto, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -183,18 +183,18 @@ func TestBuildTransportShapes(t *testing.T) {
 		})
 	}
 
-	if _, err := buildTransport(openFluxLink{Transport: "nope"}, cfg, captchaAuto); err == nil || !strings.Contains(err.Error(), "unsupported") {
+	if _, err := buildTransport(openFluxLink{Transport: "nope"}, cfg, captchaAuto, ""); err == nil || !strings.Contains(err.Error(), "unsupported") {
 		t.Fatalf("unknown transport must error, got %v", err)
 	}
 }
 
 func TestE2EOnlyWhenKeyPresent(t *testing.T) {
 	cfg := transport.DefaultConfig()
-	b, err := buildTransport(openFluxLink{Transport: transportMailru, URL: "https://x.test/d", E2E: true}, cfg, captchaAuto)
+	b, err := buildTransport(openFluxLink{Transport: transportMailru, URL: "https://x.test/d", E2E: true}, cfg, captchaAuto, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain, err := buildTransport(openFluxLink{Transport: transportMailru, URL: "https://x.test/d"}, cfg, captchaAuto)
+	plain, err := buildTransport(openFluxLink{Transport: transportMailru, URL: "https://x.test/d"}, cfg, captchaAuto, "")
 	if err != nil {
 		t.Fatal(err)
 	}

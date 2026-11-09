@@ -1,0 +1,8 @@
+0000000000000000000000000000000000000000 6d732a7e9fda0484b541a3666a87021bc8ac6057 AntiNet module bump <bump@antinet.local> 1789822086 +0300
+6d732a7e9fda0484b541a3666a87021bc8ac6057 445b76d1716d0bf112cd6024882602bf1a543613 AntiNet module bump <bump@antinet.local> 1789822087 +0300	commit: AntiNet integration layer on top of 492f048e09686bf7783e90aa493ff2bfb20ff4c0
+445b76d1716d0bf112cd6024882602bf1a543613 a83493938c92d6e4764e0561ae503dec40185db0 AntiNet module bump <bump@antinet.local> 1789824700 +0300	merge upstream: Merge made by the 'ort' strategy.
+a83493938c92d6e4764e0561ae503dec40185db0 0a3edfe6a2edb3b5b440f9e79304be15c7b76367 AntiNet module bump <bump@antinet.local> 1790176224 +0300	commit (merge): resolve merge with d2b857d
+0a3edfe6a2edb3b5b440f9e79304be15c7b76367 76b562fbe31a486fd21e86210b5c8daf7b002373 AntiNet module bump <bump@antinet.local> 1790176498 +0300	commit: post-merge: go mod tidy, drop exit-node-only tunnel methods not in this module's take-set
+76b562fbe31a486fd21e86210b5c8daf7b002373 2eb74620a26693439f016596711cf6f432882a6e AntiNet module bump <bump@antinet.local> 1794239642 +0300	commit: post-merge patch layer: helper main + go.mod/go.sum adjustments
+2eb74620a26693439f016596711cf6f432882a6e 4bbd5c621e7c0d694e1928c20a2c1c24533ca722 sidylink2 <327573261+wlruscfd@users.noreply.github.com> 1794242896 +0300	commit (merge): bump to be7482d resolved: script engine (goja + bitrix-call JS), avito, phpbox, proxy keys; transport take-set restored
+4bbd5c621e7c0d694e1928c20a2c1c24533ca722 95ceba3aaf3746b4053a1e48f7f9e5f86588061a sidylink2 <327573261+wlruscfd@users.noreply.github.com> 1794243209 +0300	commit: drop duplicated script/script subdir

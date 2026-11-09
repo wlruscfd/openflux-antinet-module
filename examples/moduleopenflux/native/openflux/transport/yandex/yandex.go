@@ -576,7 +576,7 @@ func (t *YandexDocsTransport) connectToDoc(attempt int) {
 		dialer := websocket.Dialer{
 			HandshakeTimeout:  10 * time.Second,
 			EnableCompression: true, // negotiated (permessage-deflate); harmless if the server ignores it
-			NetDialContext:    transport.ProtectedDialer().DialContext,
+			NetDialContext:    transport.DialContext,
 		}
 		headers := http.Header{}
 		headers.Set("User-Agent", browserUserAgent)
