@@ -562,6 +562,11 @@ func (p *Pool) Probe(ctx context.Context, subject, network, address string) erro
 	if st == nil {
 		st = p.bestLocked(time.Now())
 	}
+	if st == nil {
+		// Same rule as a carrier dial: nothing usable is not a reason to stop trying, and a
+		// health probe that answers "no proxy" every minute hides the carrier's real state.
+		st = p.fallbackLocked(time.Now())
+	}
 	p.mu.Unlock()
 	if st == nil {
 		return ErrNoProxy
