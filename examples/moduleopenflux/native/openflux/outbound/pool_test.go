@@ -264,32 +264,50 @@ func TestPoolReportsErrNoProxyWithoutKeys(t *testing.T) {
 	}
 }
 
-func TestPoolReportsErrProxyBannedWhenCooling(t *testing.T) {
+func TestPoolTriesTheClosestKeyWhenEveryKeyIsCooling(t *testing.T) {
 	bad := &stubDialer{err: errors.New("down")}
 	p := NewPool(PoolConfig{Cooldown: time.Hour})
 	p.SetKeys([]KeySpec{{ID: "bad", Label: "bad", Dial: bad}})
 	ctx := context.Background()
 	p.DialContext(ctx, "s", "tcp", "a:1")
-	if _, err := p.DialContext(ctx, "s", "tcp", "a:1"); !errors.Is(err, ErrProxyBanned) {
-		t.Fatalf("got %v, want ErrProxyBanned", err)
+	if _, err := p.DialContext(ctx, "s", "tcp", "a:1"); errors.Is(err, ErrProxyBanned) || errors.Is(err, ErrNoProxy) {
+		t.Fatalf("got %v, want the key tried anyway: refusing to dial is what leaves a carrier with no way out", err)
+	}
+	if bad.calls != 2 {
+		t.Fatalf("key dialed %d times, want 2", bad.calls)
 	}
 }
 
-func TestPoolStopsFlappingAfterRepeatedMoves(t *testing.T) {
+// A key that leaves its cooldown first is the one worth trying: it is the soonest to be healthy
+// again, and the alternative - a hard ErrProxyBanned - turns a temporary proxy outage into a
+// carrier that stops carrying traffic.
+func TestPoolFallbackPrefersTheKeyLeavingCooldownSoonest(t *testing.T) {
+	soon := &stubDialer{err: errors.New("down")}
+	late := &stubDialer{err: errors.New("down")}
+	p := NewPool(PoolConfig{Cooldown: time.Minute})
+	p.SetKeys([]KeySpec{{ID: "soon", Label: "soon", Dial: soon}})
+	ctx := context.Background()
+	p.DialContext(ctx, "s", "tcp", "a:1") // one failure, cooldown ~1 minute
+	p.SetKeys([]KeySpec{{ID: "soon", Label: "soon", Dial: soon}, {ID: "late", Label: "late", Dial: late}})
+	p.Penalize("s", errors.New("down")) // cools whatever was pinned
+	if _, err := p.DialContext(ctx, "s", "tcp", "a:1"); errors.Is(err, ErrProxyBanned) || errors.Is(err, ErrNoProxy) {
+		t.Fatalf("got %v, want a key tried", err)
+	}
+}
+
+func TestPoolStopsMovingASubjectOnceEveryKeyKeepsFailing(t *testing.T) {
 	first := &stubDialer{err: errors.New("down")}
 	second := &stubDialer{err: errors.New("down")}
 	p := NewPool(PoolConfig{Cooldown: time.Second, RebalanceHold: time.Hour, FlapThreshold: 3})
 	p.SetKeys([]KeySpec{{ID: "a", Label: "a", Dial: first}, {ID: "b", Label: "b", Dial: second}})
 	ctx := context.Background()
-	sawBan := false
 	for i := 0; i < 10; i++ {
 		if _, err := p.DialContext(ctx, "s", "tcp", "a:1"); errors.Is(err, ErrProxyBanned) {
-			sawBan = true
-			break
+			t.Fatalf("dial %d was refused instead of tried", i)
 		}
 	}
-	if !sawBan {
-		t.Fatal("a subject must stop being moved once every key keeps failing")
+	if got := p.Pinned("s"); got != "" {
+		t.Fatalf("subject stayed pinned to %q after every key kept failing", got)
 	}
 }
 

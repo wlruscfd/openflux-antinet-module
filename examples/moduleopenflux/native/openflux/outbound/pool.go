@@ -91,6 +91,12 @@ func (s *keyState) available(now time.Time) bool {
 	return now.After(s.cooldownUntil)
 }
 
+func (s *keyState) cooldownEnd() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cooldownUntil
+}
+
 // rank orders keys for a new subject: a key a check found working first, one nobody has checked
 // next, one a check found dead last.
 func (s *keyState) rank() int {
@@ -302,6 +308,23 @@ func (p *Pool) usableLocked(st *keyState, now time.Time) bool {
 	return !p.verifiedOnly.Load() || st.verified(now)
 }
 
+// fallbackLocked picks something to try when nothing is available. A carrier that cannot dial has
+// nothing to lose by trying the key closest to leaving its cooldown: a hard error here is what
+// turns a temporary proxy outage - or a subject held for flapping - into a carrier that stops
+// carrying traffic altogether, which reads in the app as traffic going one way.
+func (p *Pool) fallbackLocked(now time.Time) *keyState {
+	var best *keyState
+	var bestUntil time.Time
+	for _, st := range p.keys {
+		until := st.cooldownEnd()
+		if best == nil || until.Before(bestUntil) ||
+			(until.Equal(bestUntil) && st.rank() < best.rank()) {
+			best, bestUntil = st, until
+		}
+	}
+	return best
+}
+
 func (p *Pool) bestLocked(now time.Time) *keyState {
 	var best *keyState
 	bestScore := math.Inf(1)
@@ -384,7 +407,12 @@ func (p *Pool) spreadLocked(subject string, now time.Time) *keyState {
 
 func (p *Pool) DialSpread(ctx context.Context, subject, network, address string) (net.Conn, error) {
 	p.mu.Lock()
-	st := p.spreadLocked(subject, time.Now())
+	now := time.Now()
+	st := p.spreadLocked(subject, now)
+	fallback := false
+	if st == nil {
+		st, fallback = p.fallbackLocked(now), true
+	}
 	err := error(nil)
 	if st == nil {
 		err = p.unavailableErrorLocked()
@@ -398,6 +426,11 @@ func (p *Pool) DialSpread(ctx context.Context, subject, network, address string)
 	st.dials.Add(1)
 	if err == nil {
 		st.recordSuccess(time.Since(started))
+		if fallback {
+			p.mu.Lock()
+			p.pinned[subject] = st.id
+			p.mu.Unlock()
+		}
 		return conn, nil
 	}
 	st.failures.Add(1)
@@ -440,7 +473,12 @@ func (p *Pool) unavailableErrorLocked() error {
 
 func (p *Pool) DialContext(ctx context.Context, subject, network, address string) (net.Conn, error) {
 	p.mu.Lock()
-	st := p.pickLocked(subject, time.Now())
+	now := time.Now()
+	st := p.pickLocked(subject, now)
+	fallback := false
+	if st == nil {
+		st, fallback = p.fallbackLocked(now), true
+	}
 	err := error(nil)
 	if st == nil {
 		err = p.unavailableErrorLocked()
@@ -454,6 +492,11 @@ func (p *Pool) DialContext(ctx context.Context, subject, network, address string
 	st.dials.Add(1)
 	if err == nil {
 		st.recordSuccess(time.Since(started))
+		if fallback {
+			p.mu.Lock()
+			p.pinned[subject] = st.id
+			p.mu.Unlock()
+		}
 		return conn, nil
 	}
 	st.failures.Add(1)
