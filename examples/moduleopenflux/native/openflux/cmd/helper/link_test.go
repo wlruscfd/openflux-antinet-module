@@ -23,7 +23,7 @@ func importLink(t *testing.T, payload map[string]any) string {
 }
 
 func TestImportLinkCarriesEveryServerTransport(t *testing.T) {
-	for _, tr := range []string{"yandex", "volga", "mailru", "boards", "mts"} {
+	for _, tr := range []string{"yandex", "volga", "mailru", "boards", "mts", "telemost", "cupsonline", "ktalk", "dion", "bitrix", "pruffme", "bitrix-call"} {
 		t.Run(tr, func(t *testing.T) {
 			l, err := parseOpenFluxLink(importLink(t, map[string]any{
 				"name": "key-1", "mode": "key", "control_url": "https://203.0.113.5",
@@ -103,6 +103,19 @@ func TestPlainLinkForms(t *testing.T) {
 	if err != nil || o.UID != 42 || o.server() != "max.ru:42" {
 		t.Fatalf("oneme: %+v err=%v", o, err)
 	}
+
+	for name, raw := range map[string]string{
+		transportKtalk:      "openflux://ktalk?url=https%3A%2F%2Fexample.ktalk.ru%2Froom",
+		transportDion:       "openflux://dion?url=https%3A%2F%2Fdion.vc%2Fevent%2Ftest",
+		transportBitrix:     "openflux://bitrix?url=https%3A%2F%2Fportal.example%2Fboard%2F1",
+		transportPruffme:    "openflux://pruffme?url=https%3A%2F%2Fapp.pruffme.com%2Fboard%2F1",
+		transportBitrixCall: "openflux://bitrix-call?url=https%3A%2F%2Fportal.example%2Fvideo%2F1",
+	} {
+		parsed, perr := parseOpenFluxLink(raw)
+		if perr != nil || parsed.Transport != name || parsed.URL == "" {
+			t.Fatalf("%s: %+v err=%v", name, parsed, perr)
+		}
+	}
 }
 
 func TestSummarizeAndNormalize(t *testing.T) {
@@ -159,6 +172,16 @@ func TestBuildTransportShapes(t *testing.T) {
 		{"mts e2e", openFluxLink{Transport: transportMTS, URL: doc, KeyToken: "k", E2E: true}, false, nil},
 		{"telemost", openFluxLink{Transport: transportTelemost, URL: "https://telemost.yandex.ru/j/1"}, false, nil},
 		{"cupsonline", openFluxLink{Transport: transportCups, URL: "WyJhIl0"}, false, nil},
+		{"ktalk", openFluxLink{Transport: transportKtalk, URL: "https://example.ktalk.ru/room"}, false, func(t *testing.T, b builtTransport) {
+			if _, ok := b.trans.(*transport.BatchedTransport); !ok {
+				t.Fatalf("ktalk must be batched, got %T", b.trans)
+			}
+		}},
+		{"dion", openFluxLink{Transport: transportDion, URL: "https://dion.vc/event/test"}, false, func(t *testing.T, b builtTransport) {
+			if _, ok := b.trans.(*transport.BatchedTransport); !ok {
+				t.Fatalf("dion must be batched, got %T", b.trans)
+			}
+		}},
 		{"oneme", openFluxLink{Transport: transportOneMe, Token: "t", UID: 7}, false, func(t *testing.T, b builtTransport) {
 			if _, ok := b.handover.(*oneme.OneMeTransport); !ok {
 				t.Fatalf("oneme keeps its own Handover, got %T", b.handover)
@@ -185,6 +208,11 @@ func TestBuildTransportShapes(t *testing.T) {
 
 	if _, err := buildTransport(openFluxLink{Transport: "nope"}, cfg, captchaAuto, ""); err == nil || !strings.Contains(err.Error(), "unsupported") {
 		t.Fatalf("unknown transport must error, got %v", err)
+	}
+	for _, tr := range []string{transportKtalk, transportDion, transportBitrix, transportPruffme} {
+		if _, err := buildTransport(openFluxLink{Transport: tr, URL: doc, E2E: true, KeyToken: "k"}, cfg, captchaAuto, ""); err == nil || !strings.Contains(err.Error(), "e2e_encryption") {
+			t.Fatalf("%s accepted e2e: %v", tr, err)
+		}
 	}
 }
 

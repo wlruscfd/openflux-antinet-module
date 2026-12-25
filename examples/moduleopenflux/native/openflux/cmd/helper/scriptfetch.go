@@ -102,22 +102,26 @@ func scriptCacheDir(profileDir string) string {
 	return filepath.Join(base, "scripts")
 }
 
-// ensureScriptPackage returns a verified .flux path for the transport name,
-// fetching it from the catalog when the cache misses.
-func ensureScriptPackage(name, profileDir string) (string, error) {
+// ensureScriptPackage returns a verified .flux path and its project signing
+// key for the transport name, fetching it from the catalog when the cache
+// misses.
+func ensureScriptPackage(name, profileDir string) (string, string, error) {
 	dir := scriptCacheDir(profileDir)
 	_ = os.MkdirAll(dir, 0o755)
 	path := filepath.Join(dir, name+".flux")
 	if _, err := os.Stat(path); err == nil {
-		return path, nil
+		if key, kerr := script.ProjectPackageKey(path, name); kerr == nil {
+			return path, key, nil
+		}
+		_ = os.Remove(path)
 	}
 	catRaw, err := httpGetString(scriptCatalogURL, 256<<10)
 	if err != nil {
-		return "", fmt.Errorf("script catalog: %w", err)
+		return "", "", fmt.Errorf("script catalog: %w", err)
 	}
 	var cat scriptCatalogFile
 	if err := json.Unmarshal([]byte(catRaw), &cat); err != nil || cat.Format != 1 {
-		return "", fmt.Errorf("script catalog: unsupported format")
+		return "", "", fmt.Errorf("script catalog: unsupported format")
 	}
 	var updateURL string
 	for _, t := range cat.Transports {
@@ -127,19 +131,19 @@ func ensureScriptPackage(name, profileDir string) (string, error) {
 		}
 	}
 	if updateURL == "" {
-		return "", fmt.Errorf("script catalog: no transport %q", name)
+		return "", "", fmt.Errorf("script catalog: no transport %q", name)
 	}
 	idxRaw, err := httpGetString(updateURL, 64<<10)
 	if err != nil {
-		return "", fmt.Errorf("script update index: %w", err)
+		return "", "", fmt.Errorf("script update index: %w", err)
 	}
 	var idx scriptUpdateIndex
 	if err := json.Unmarshal([]byte(idxRaw), &idx); err != nil || idx.Format != 1 {
-		return "", fmt.Errorf("script update index: unsupported")
+		return "", "", fmt.Errorf("script update index: unsupported")
 	}
 	ch, ok := idx.Channels["stable"]
 	if !ok || ch.URL == "" || len(ch.SHA256) != 64 {
-		return "", fmt.Errorf("script update index: no stable channel for %q", name)
+		return "", "", fmt.Errorf("script update index: no stable channel for %q", name)
 	}
 	pkgURL := ch.URL
 	if len(pkgURL) > 0 && pkgURL[0] == '/' {
@@ -152,30 +156,26 @@ func ensureScriptPackage(name, profileDir string) (string, error) {
 	}
 	pkgRaw, err := httpGetBytes(pkgURL, 8<<20)
 	if err != nil {
-		return "", fmt.Errorf("script package: %w", err)
+		return "", "", fmt.Errorf("script package: %w", err)
 	}
 	sum := sha256.Sum256(pkgRaw)
 	if hex.EncodeToString(sum[:]) != ch.SHA256 {
-		return "", fmt.Errorf("script package: sha256 mismatch")
+		return "", "", fmt.Errorf("script package: sha256 mismatch")
 	}
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, pkgRaw, 0o644); err != nil {
-		return "", err
+		return "", "", err
 	}
-	pub, err := script.DecodePublicKeyHex(script.ForkKeyHex)
+	key, err := script.ProjectPackageKey(tmp, name)
 	if err != nil {
 		os.Remove(tmp)
-		return "", err
-	}
-	if _, err := script.LoadSignedPackage(tmp, pub); err != nil {
-		os.Remove(tmp)
-		return "", fmt.Errorf("script package: signature: %w", err)
+		return "", "", fmt.Errorf("script package: signature: %w", err)
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		os.Remove(tmp)
-		return "", err
+		return "", "", err
 	}
-	return path, nil
+	return path, key, nil
 }
 
 func indexOf(s, sub string, from int) int {

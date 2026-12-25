@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,9 +16,12 @@ import (
 	"github.com/p1neappleXpress/OpenFlux/transport"
 	"github.com/p1neappleXpress/OpenFlux/transport/avito"
 	"github.com/p1neappleXpress/OpenFlux/transport/cupsonline"
+	"github.com/p1neappleXpress/OpenFlux/transport/dion"
 	"github.com/p1neappleXpress/OpenFlux/transport/mailru"
 	"github.com/p1neappleXpress/OpenFlux/transport/mts"
+	"github.com/p1neappleXpress/OpenFlux/transport/okrelay"
 	"github.com/p1neappleXpress/OpenFlux/transport/oneme"
+	"github.com/p1neappleXpress/OpenFlux/transport/registry"
 	"github.com/p1neappleXpress/OpenFlux/transport/yandex"
 	"github.com/p1neappleXpress/OpenFlux/utils"
 )
@@ -50,12 +54,14 @@ type Config struct {
 
 	DocURLs []string `json:"doc_urls,omitempty"`
 
-	KeyToken string `json:"key_token,omitempty"`
+	KeyToken    string `json:"key_token,omitempty"`
+	OKAuthToken string `json:"ok_auth_token,omitempty"`
+	OKCookies   string `json:"ok_cookies,omitempty"`
 
 	// ScriptsDir holds the dynamic transport packages; empty means the built-in transports only.
-	ScriptsDir string `json:"scripts_dir,omitempty"`
+	ScriptsDir   string `json:"scripts_dir,omitempty"`
 	AvitoCookies string `json:"avito_cookies,omitempty"`
-	ScriptID string `json:"script_id,omitempty"`
+	ScriptID     string `json:"script_id,omitempty"`
 	// GuestTokens carries the profile's own guest session (userToken|callToken) for
 	// dynamic script transports; it reaches the script as the "tokens" param.
 	GuestTokens string `json:"tokens,omitempty"`
@@ -399,17 +405,50 @@ func buildTransport(cfg Config, transportConfig transport.TransportConfig) (tran
 		if err != nil {
 			return nil, err
 		}
+		if cfg.ScriptID == "dion" {
+			if cfg.E2EEncryption || strings.TrimSpace(cfg.DocURL) == "" {
+				return nil, fmt.Errorf("dion requires a room link and does not support e2e_encryption")
+			}
+			return transport.NewBatchedTransport(st), nil
+		}
 		return wrapGeneric(st, cfg), nil
 	case "avito":
 		if cfg.DocURL == "" {
 			return nil, fmt.Errorf("doc_url is required")
 		}
 		return transport.NewStripedRoom(avito.NewAvitoTransport(cfg.DocURL, transportConfig, cfg.AvitoCookies, true)), nil
+	case "ktalk", "dion":
+		if cfg.E2EEncryption {
+			return nil, fmt.Errorf("%s does not support e2e_encryption", t)
+		}
+		if t == "dion" {
+			room := strings.TrimSpace(cfg.DocURL)
+			if room == "" {
+				return nil, fmt.Errorf("dion: doc_url is required")
+			}
+			cfg.DocURL = room
+			return withOverlay(cfg, t, func() transport.Transport { return dion.NewTransport(room, transportConfig, false) }, func(inner transport.Transport) transport.Transport { return transport.NewBatchedTransport(inner) }), nil
+		}
+		return registry.NewBatchedConference(t, cfg.DocURL, registry.Options{Base: transportConfig})
 	case "telemost":
 		if cfg.DocURL == "" {
 			return nil, fmt.Errorf("doc_url is required")
 		}
 		return yandex.NewTelemostBatched(cfg.DocURL, false, transportConfig), nil
+	case "ok":
+		relay := okRelayFromURL(cfg.DocURL)
+		if relay == "" {
+			return nil, fmt.Errorf("ok: doc_url must carry #relay=host:port")
+		}
+		if cfg.KeyToken == "" {
+			return nil, fmt.Errorf("ok: the key token is required as the relay secret")
+		}
+		auth := cfg.OKAuthToken
+		cookies := cfg.OKCookies
+		if auth != "" && cookies == "" && strings.ContainsAny(auth, "=;") {
+			cookies, auth = auth, ""
+		}
+		return okrelay.NewClientWithAuth(cfg.DocURL, relay, cfg.KeyToken, auth, cookies, transportConfig), nil
 	case "yandex_multistream":
 		if len(cfg.DocURLs) < 2 {
 			return nil, fmt.Errorf("yandex_multistream requires at least 2 doc_urls")
@@ -424,6 +463,19 @@ func buildTransport(cfg Config, transportConfig transport.TransportConfig) (tran
 	default:
 		return packageOnlyTransport(cfg, t)
 	}
+}
+
+func okRelayFromURL(raw string) string {
+	const marker = "#relay="
+	i := strings.Index(raw, marker)
+	if i < 0 {
+		return ""
+	}
+	v := raw[i+len(marker):]
+	if j := strings.IndexByte(v, '&'); j >= 0 {
+		v = v[:j]
+	}
+	return strings.TrimSpace(v)
 }
 
 // wrapYandex: yd manages its own compression/encryption internally (see EnableSelfCompression/EnableEncryptedSelfCompression) rather than being wrapped externally - never worse, and better once the peer proves it too.

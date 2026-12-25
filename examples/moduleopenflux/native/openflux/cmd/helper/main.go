@@ -36,9 +36,8 @@ import (
 	"github.com/p1neappleXpress/OpenFlux/transport/cupsonline"
 	"github.com/p1neappleXpress/OpenFlux/transport/mailru"
 	"github.com/p1neappleXpress/OpenFlux/transport/mts"
-	"github.com/p1neappleXpress/OpenFlux/transport/registry"
-	"github.com/p1neappleXpress/OpenFlux/transport/script"
 	"github.com/p1neappleXpress/OpenFlux/transport/oneme"
+	"github.com/p1neappleXpress/OpenFlux/transport/registry"
 	"github.com/p1neappleXpress/OpenFlux/transport/yandex"
 	"github.com/p1neappleXpress/OpenFlux/utils"
 )
@@ -70,24 +69,28 @@ import (
 // и не заменяет её: они разбираются одним декодером (parseOpenFluxLink), различаясь только первым
 // сегментом (`import` вместо имени транспорта).
 const (
-	linkScheme        = "openflux"
-	linkHostImport    = "import" // openflux://import?data=... — см. decodeImportLink
-	transportYandex   = "yandex"
-	transportOneMe    = "oneme"
-	transportVolga    = "volga"
-	transportMailru   = "mailru"
-	transportBoards   = "boards"
-	transportMTS      = "mts"
-	transportTelemost = "telemost"
-	transportCups     = "cupsonline"
-	transportScript   = "script"
-	transportBitrix   = "bitrix-call"
-	transportMulti    = "yandex_multistream"
-	defaultDialSec    = 15
-	defaultKeepSec    = 10
-	readyWaitBudget   = 90 * time.Second // см. waitTransportUp
-	transportUpPoll   = 200 * time.Millisecond
-	dnsQueryFamilyV4  = 4
+	linkScheme          = "openflux"
+	linkHostImport      = "import" // openflux://import?data=... — см. decodeImportLink
+	transportYandex     = "yandex"
+	transportOneMe      = "oneme"
+	transportVolga      = "volga"
+	transportMailru     = "mailru"
+	transportBoards     = "boards"
+	transportMTS        = "mts"
+	transportTelemost   = "telemost"
+	transportCups       = "cupsonline"
+	transportKtalk      = "ktalk"
+	transportDion       = "dion"
+	transportScript     = "script"
+	transportBitrix     = "bitrix"
+	transportPruffme    = "pruffme"
+	transportBitrixCall = "bitrix-call"
+	transportMulti      = "yandex_multistream"
+	defaultDialSec      = 15
+	defaultKeepSec      = 10
+	readyWaitBudget     = 90 * time.Second // см. waitTransportUp
+	transportUpPoll     = 200 * time.Millisecond
+	dnsQueryFamilyV4    = 4
 )
 
 // ── Локализация текста для юзера (MODULE_API §2.9) ────────────────────────────────────────────
@@ -204,10 +207,22 @@ type openFluxLink struct {
 
 func isDocTransport(name string) bool {
 	switch name {
-	case transportYandex, transportVolga, transportMailru, transportBoards, transportMTS, transportTelemost, transportCups:
+	case transportYandex, transportVolga, transportMailru, transportBoards, transportMTS, transportTelemost, transportCups, transportKtalk, transportDion:
 		return true
 	}
 	return false
+}
+
+func isScriptTransport(name string) bool {
+	switch name {
+	case transportScript, transportBitrix, transportPruffme, transportBitrixCall:
+		return true
+	}
+	return false
+}
+
+func isURLTransport(name string) bool {
+	return isDocTransport(name) || isScriptTransport(name)
 }
 
 func parseBoolParam(v string) bool {
@@ -267,7 +282,7 @@ func parseOpenFluxLink(raw string) (openFluxLink, error) {
 	l.KeyToken = strings.TrimSpace(q.Get("key"))
 	l.E2E = parseBoolParam(q.Get("e2e"))
 	switch {
-	case isDocTransport(l.Transport) || l.Transport == transportScript || l.Transport == transportBitrix:
+	case isURLTransport(l.Transport):
 		l.URL = strings.TrimSpace(q.Get("url"))
 		if l.URL == "" {
 			return l, fmt.Errorf("%s: missing url=", l.Transport)
@@ -288,14 +303,9 @@ func parseOpenFluxLink(raw string) (openFluxLink, error) {
 			return l, fmt.Errorf("%s: missing or malformed uid=", transportOneMe)
 		}
 		l.UID = uid
-	case l.Transport == transportScript || l.Transport == transportBitrix:
-		l.URL = strings.TrimSpace(q.Get("url"))
-		if l.URL == "" {
-			return l, fmt.Errorf("%s: missing url=", l.Transport)
-		}
 	default:
-		return l, fmt.Errorf("unknown transport %q (want %s|%s|%s|%s|%s|%s|%s|%s|%s)", l.Transport,
-			transportYandex, transportVolga, transportMailru, transportBoards, transportMTS, transportTelemost, transportCups, transportMulti, transportOneMe)
+		return l, fmt.Errorf("unknown transport %q (want %s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s)", l.Transport,
+			transportYandex, transportVolga, transportMailru, transportBoards, transportMTS, transportTelemost, transportCups, transportKtalk, transportDion, transportBitrix, transportPruffme, transportBitrixCall, transportMulti, transportOneMe)
 	}
 	return l, nil
 }
@@ -328,9 +338,9 @@ func decodeImportLink(q url.Values) (openFluxLink, error) {
 	l.E2E, _ = m["e2e_encryption"].(bool)
 
 	switch {
-	case isDocTransport(l.Transport):
+	case isURLTransport(l.Transport):
 		l.URL = str("doc_url")
-		if l.URL == "" && l.Transport != transportScript && l.Transport != transportBitrix {
+		if l.URL == "" {
 			return l, fmt.Errorf("import: missing doc_url")
 		}
 	case l.Transport == transportMulti:
@@ -430,7 +440,7 @@ func normalizeOpenFlux(raw string) string {
 	tr := strings.ToLower(str("transport"))
 	q := url.Values{}
 	switch {
-	case isDocTransport(tr):
+	case isURLTransport(tr):
 		docURL := str("url")
 		if docURL == "" {
 			docURL = str("doc_url")
@@ -772,24 +782,55 @@ func buildTransport(link openFluxLink, tcfg transport.TransportConfig, mode capt
 	case transportOneMe:
 		ot := oneme.NewOneMeTransport(false, link.Token, link.UID, tcfg)
 		return builtTransport{trans: wrapGeneric(ot), handover: ot}, nil
-	case transportScript, transportBitrix:
-		// script transports (bitrix-call and friends): the binary carries no native
+	case transportKtalk:
+		if link.E2E {
+			return builtTransport{}, fmt.Errorf("%s does not support e2e_encryption", link.Transport)
+		}
+		room := strings.TrimSpace(link.URL)
+		if room == "" {
+			return builtTransport{}, fmt.Errorf("%s: doc_url is required", link.Transport)
+		}
+		tr, err := registry.NewBatchedConference(link.Transport, room, registry.Options{Base: tcfg})
+		if err != nil {
+			return builtTransport{}, err
+		}
+		return builtTransport{trans: tr, handover: reconnectHandover{tr}}, nil
+	case transportDion:
+		if link.E2E {
+			return builtTransport{}, fmt.Errorf("dion does not support e2e_encryption")
+		}
+		room := strings.TrimSpace(link.URL)
+		if room == "" {
+			return builtTransport{}, fmt.Errorf("dion: doc_url is required")
+		}
+		inner, err := registry.New("dion", room, nil, registry.Options{Base: tcfg})
+		if err != nil {
+			return builtTransport{}, err
+		}
+		tr := transport.NewBatchedTransport(inner)
+		return builtTransport{trans: tr, handover: reconnectHandover{inner}}, nil
+	case transportScript, transportBitrix, transportPruffme, transportBitrixCall:
+		// script transports (bitrix, pruffme, bitrix-call and friends): the binary carries no native
 		// code for them - the signed package comes from the transports catalog and
 		// the goja engine inside transport/script runs it.
-		path, err := ensureScriptPackage(link.Transport, profileDir)
+		if link.E2E {
+			return builtTransport{}, fmt.Errorf("%s does not support e2e_encryption", link.Transport)
+		}
+		name := link.Transport
+		path, packageKey, err := ensureScriptPackage(name, profileDir)
 		if err != nil {
 			return builtTransport{}, err
 		}
 		params := map[string]interface{}{
 			"path":   path,
-			"pubkey": script.ForkKeyHex,
-			"name":   link.Transport,
+			"pubkey": packageKey,
+			"name":   name,
 		}
-		tr, err := registry.New(link.Transport, link.URL, params, registry.Options{Base: tcfg})
+		tr, err := registry.New(transportScript, link.URL, params, registry.Options{Base: tcfg})
 		if err != nil {
 			return builtTransport{}, err
 		}
-		return builtTransport{trans: wrapGeneric(tr), handover: reconnectHandover{tr}}, nil
+		return builtTransport{trans: tr, handover: reconnectHandover{tr}}, nil
 	}
 	return builtTransport{}, fmt.Errorf("unsupported transport %q", link.Transport)
 }

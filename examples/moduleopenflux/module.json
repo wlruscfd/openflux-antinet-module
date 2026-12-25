@@ -4,7 +4,7 @@
     "openflux"
   ],
   "name": "OpenFlux",
-  "description": "TCP-туннель поверх облачных сервисов и мессенджеров: Яндекс.Документы, Яндекс.Доски, Яндекс Телемост, Cups, Mail.ru, MTS Link, MAX, Bitrix24. Транспорт и шифрование выбираются ссылкой от вашего сервера. Требуется свой exit-node OpenFlux.",
+  "description": "TCP-туннель поверх облачных сервисов и мессенджеров: Яндекс.Документы, Яндекс.Доски, Яндекс Телемост, Cups, Mail.ru, MTS Link, MAX, Bitrix24, DION, Контур.Толк, PRUFFME. Транспорт и шифрование выбираются ссылкой от вашего сервера. Требуется свой exit-node OpenFlux.",
   "homepage": "https://github.com/p1neappleXpress/OpenFlux",
   "updateUrl": "https://raw.githubusercontent.com/wlruscfd/openflux-antinet-module/main/antinet-module.json",
   "version": "1.5.0",
@@ -88,7 +88,7 @@
     "ldflags": "-checklinkname=0",
     "upstream": {
       "url": "https://github.com/wlruscfd/openflux-server",
-      "base": "be7482d",
+      "base": "5f59937e95c5e8796c678b3244bec48e5db063ba",
       "take": "ours"
     }
   }

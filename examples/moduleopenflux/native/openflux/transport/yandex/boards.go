@@ -267,6 +267,11 @@ var errBoardsCaptchaBlocked = fmt.Errorf("boards: captcha solve failed")
 // that cannot succeed, and the sessions that could come up wait behind it.
 var errBoardsGone = fmt.Errorf("boards: the presentation is gone (deleted or expired)")
 
+// errBoardsRefusesGuests is the answer of a board whose owner disabled guest access. No retry
+// opens it, and with many such boards behind the shared connect gate a retry every few seconds
+// starves the sessions that could still come up.
+var errBoardsRefusesGuests = errors.New("boards: the board refuses guest access; its owner has to open it for guests")
+
 // boardsGoneBackoff waits minutes, not seconds, on a board that no longer exists; the reset of
 // attempt on a stable session means a live board still retries quickly.
 func boardsGoneBackoff(n int) time.Duration {
@@ -288,6 +293,11 @@ func boardsGoneBackoff(n int) time.Duration {
 // isBoardGone reports the API's answer for a board that was deleted or whose share link expired.
 func isBoardGone(desc string) bool {
 	return strings.Contains(desc, "Presentation not found")
+}
+
+// isGuestRefusal reports the API's answer for a board that no longer takes guests.
+func isGuestRefusal(desc string) bool {
+	return strings.Contains(desc, "Guest mode disabled")
 }
 
 func sameHost(loc, base string) bool {
@@ -355,6 +365,9 @@ func (t *BoardsTransport) authorize(hash, name string) (boardsInfo, error) {
 		if isBoardGone(apiErr.Error.Description) {
 			return boardsInfo{}, fmt.Errorf("%w: %s", errBoardsGone, apiErr.Error.Description)
 		}
+		if isGuestRefusal(apiErr.Error.Description) {
+			return boardsInfo{}, fmt.Errorf("%w: %s", errBoardsRefusesGuests, apiErr.Error.Description)
+		}
 		return boardsInfo{}, fmt.Errorf("request-guest-token: %s", apiErr.Error.Description)
 	}
 
@@ -370,6 +383,9 @@ func (t *BoardsTransport) authorize(hash, name string) (boardsInfo, error) {
 			desc := state["error_description"]
 			if isBoardGone(desc) {
 				return boardsInfo{}, fmt.Errorf("%w: %s", errBoardsGone, desc)
+			}
+			if isGuestRefusal(desc) {
+				return boardsInfo{}, fmt.Errorf("%w: %s", errBoardsRefusesGuests, desc)
 			}
 			return boardsInfo{}, fmt.Errorf("request-guest-token: %s", desc)
 		}
@@ -614,8 +630,12 @@ func (t *BoardsTransport) connectLoop(hash, name string) {
 
 		delay := reconnectBackoffBoards(attempt)
 		reason := "boards_error"
-		if errors.Is(err, errBoardsGone) {
+		permanent := errors.Is(err, errBoardsGone) || errors.Is(err, errBoardsRefusesGuests)
+		if permanent {
 			reason = "board_gone"
+			if errors.Is(err, errBoardsRefusesGuests) {
+				reason = "board_refuses_guests"
+			}
 			delay = boardsGoneBackoff(attempt)
 		}
 		if errors.Is(err, errBoardsCaptchaBlocked) {
@@ -629,7 +649,7 @@ func (t *BoardsTransport) connectLoop(hash, name string) {
 			cause = strings.ReplaceAll(err.Error(), "\n", " ")
 			// A board that is gone fails every attempt; one line per attempt buries the sessions
 			// that do work.
-			if !errors.Is(err, errBoardsGone) || attempt < 2 || attempt%10 == 0 {
+			if !permanent || attempt < 2 || attempt%10 == 0 {
 				utils.Debugf("[BOARDS] attempt %d failed: %v", attempt+1, err)
 			}
 		}

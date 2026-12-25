@@ -18,9 +18,14 @@ sing-box → SOCKS5 → gVisor netstack → сырые IPv4-пакеты → т�
 openflux://yandex?url=<urlencoded адрес документа>[#Имя]                    — апстрим
 openflux://oneme?token=<токен MAX>&uid=<id собеседника>[#Имя]                — апстрим
 openflux://import?data=<base64url-JSON без паддинга>                        — форк openflux-server
-openflux://<volga|mailru|boards|mts>?url=<адрес>[&key=<токен ключа>&e2e=1]   — форк
+openflux://<volga|mailru|boards|mts|telemost|cupsonline|ktalk|dion|bitrix|pruffme|bitrix-call>?url=<адрес>[&key=<токен ключа>&e2e=1] — форк
 openflux://yandex_multistream?url=<адрес1>&url=<адрес2>[&key=..&e2e=1]       — форк (>= 2 url)
 ```
+
+`ktalk` и `dion` собираются встроенными Go-транспортами в batched-кодеке (E2E для них не поддерживается).
+`bitrix`, `pruffme` и `bitrix-call` — script-транспорты: helper скачивает подписанный пакет из каталога
+`openflux-transports`, проверяет подпись официального ключа проекта (с учётом ротации ключей) и запускает
+его в goja.
 
 Схема ОДНА, транспорт — первый сегмент: `yandex://`/`oneme://` слишком общие имена, чтобы занимать
 их в реестре схем хоста. Имена параметров взяты один в один из флагов апстримного CLI
@@ -34,8 +39,9 @@ Android-приложение форка, кнопка «Поделиться п�
 `doc_url`/`transport` читаются прямо из ссылки — модуль НЕ ходит на `control_url` за ними (см.
 `decodeImportLink` в `main.go`), ровно как и Android-приложение форка не ходит.
 
-Поддерживаются все транспорты сервера: `yandex`, `volga`, `mailru`, `boards`, `mts`,
-`yandex_multistream` (`doc_urls` в JSON) и `oneme`. Из ссылки читаются и `key_token` с
+Поддерживаются транспорты сервера: `yandex`, `volga`, `mailru`, `boards`, `mts`, `telemost`,
+`cupsonline`, `ktalk`, `dion`, `bitrix`, `pruffme`, `bitrix-call`, `yandex_multistream`
+(`doc_urls` в JSON) и `oneme`. Из ссылки читаются и `key_token` с
 `e2e_encryption`: если ключ создан со сквозным шифрованием, exit-node ждёт зашифрованный поток, и
 модуль обязан зашифровать свой — иначе транспорт поднимется, а кадры друг друга стороны не разберут
 (со стороны хоста это выглядит как «не подключается»). Упаковка и шифрование собираются так же,
@@ -75,7 +81,7 @@ keep-alive, отсечка собственного эха, рабочий эк�
 
 | Где | Что и почему |
 |---|---|
-| `cmd/helper/main.go` | НАШ файл целиком: грамматика ссылки, `realMain`/`moduleCall`, SOCKS5 поверх туннеля. Он же связывает вендорный код с платформой — `transport.SetProtector(protectFdFunc(...))` и подмена `net.DefaultResolver` (Husi-pattern: UID helper'а ВКЛЮЧЁН в TUN, поэтому незащищённый сокет транспорта ушёл бы в туннель, который транспорт сам же и поднимает). Серверы DNS берутся от хоста, а не из вендорного хардкода |
+| `cmd/helper/main.go`, `cmd/helper/scriptfetch.go` | НАШИ файлы целиком: грамматика ссылки, `realMain`/`moduleCall`, SOCKS5 поверх туннеля, доставка подписанных script-пакетов из каталога. Он же связывает вендорный код с платформой — `transport.SetProtector(protectFdFunc(...))` и подмена `net.DefaultResolver` (Husi-pattern: UID helper'а ВКЛЮЧЁН в TUN, поэтому незащищённый сокет транспорта ушёл бы в туннель, который транспорт сам же и поднимает). Серверы DNS берутся от хоста, а не из вендорного хардкода |
 | `transport/yandex/handover.go`, `transport/oneme/handover.go` | НАШИ: `Handover()` — реакция на события хоста (§2.8), у форка такого понятия нет. В вендорный интерфейс `transport.Transport` метод НЕ добавлен (иначе `transport.go` перестал бы быть копией) — helper держит ссылку на сам транспорт |
 | `tunnel/tunnel.go` | переписан client-only: вендорный несёт обе стороны и поднимает системный TUN, модулю он не положен (трафик уходит хосту через SOCKS5). Плюс дедлайн дозвона из `ctx` — сам gVisor не сдаётся никогда — и запрет нелитеральных адресов: резолв обязан произойти ДО туннеля |
 | `transport/oneme/max_wclient.go` | ⚠ 10 строк: убран дамп контактов аккаунта MAX (имена, телефоны) в stdout. У модуля stdout — это `helper.stdout.log`, который целиком уезжает в баг-репорты |

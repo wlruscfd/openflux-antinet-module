@@ -8,21 +8,22 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/p1neappleXpress/OpenFlux/outbound"
+	"github.com/p1neappleXpress/OpenFlux/nodetunnel"
 	"github.com/p1neappleXpress/OpenFlux/transport"
 	"github.com/p1neappleXpress/OpenFlux/transport/avito"
 	"github.com/p1neappleXpress/OpenFlux/transport/cupsonline"
 	"github.com/p1neappleXpress/OpenFlux/transport/mailru"
 	"github.com/p1neappleXpress/OpenFlux/transport/mts"
+	"github.com/p1neappleXpress/OpenFlux/transport/okrelay"
+	"github.com/p1neappleXpress/OpenFlux/transport/registry"
 	"github.com/p1neappleXpress/OpenFlux/transport/yandex"
-	"github.com/p1neappleXpress/OpenFlux/warp"
-	"github.com/p1neappleXpress/OpenFlux/nodetunnel"
 	"github.com/p1neappleXpress/OpenFlux/utils"
 )
 
@@ -69,7 +70,6 @@ type worker struct {
 	e2e           bool
 	token         string
 	cookieHash    string
-	warpFP        string
 
 	lastSent uint64
 	lastRecv uint64
@@ -83,9 +83,6 @@ func (w *worker) driftedFrom(k RemoteKey) bool {
 		return true
 	}
 	if w.e2e && w.token != k.Token {
-		return true
-	}
-	if w.warpFP != warpFingerprint(k) {
 		return true
 	}
 	if len(w.docURLs) != len(k.DocURLs) {
@@ -117,19 +114,15 @@ type Orchestrator struct {
 	lastSummaryAt    time.Time
 	warnedAt         map[string]time.Time
 
-	startMu      sync.Mutex
-	startRetryAt map[string]time.Time
-
-	proxyKeyFailuresMu sync.Mutex
-	proxyKeyFailures   map[string]int
-	proxyStable        proxyStabilizer
-
-	warpMu sync.Mutex
-	warps  map[string]*warp.Tunnel
-
-	proxyMu        sync.Mutex
-	proxy          *outbound.Manager
-	proxyInstalled bool
+	startMu       sync.Mutex
+	startRetryAt  map[string]time.Time
+	starting      map[string]*startAttempt
+	desired       map[string]RemoteKey
+	startSlots    chan struct{}
+	providerSlots map[string]chan struct{}
+	providerPace  map[string]time.Time
+	startFn       func(RemoteKey) (*worker, error)
+	startTimeout  time.Duration
 
 	keySession     map[string]string
 	keySessionHash map[string]string
@@ -149,7 +142,6 @@ func NewOrchestrator(cfg Config) *Orchestrator {
 		client:           NewControlClient(cfg.ControlURL, cfg.NodeToken),
 		cfg:              cfg,
 		workers:          make(map[string]*worker),
-		warps:            make(map[string]*warp.Tunnel),
 		relayExitWorkers: make(map[string]*relayExitWorker),
 		ports:            portAllocator{rangeSize: rangeSize},
 	}
@@ -202,16 +194,13 @@ func (p *portAllocator) release(idx int) {
 
 func (o *Orchestrator) Run(ctx context.Context) {
 	var wg sync.WaitGroup
-	wg.Add(4)
+	wg.Add(3)
 
 	go func() { defer wg.Done(); o.pollLoop(ctx) }()
 	go func() { defer wg.Done(); o.usageLoop(ctx) }()
 	go func() { defer wg.Done(); o.heartbeatLoop(ctx) }()
-	go func() { defer wg.Done(); o.proxyLoop(ctx) }()
 
 	wg.Wait()
-
-	o.teardownProxy()
 
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -223,7 +212,6 @@ func (o *Orchestrator) Run(ctx context.Context) {
 		o.stopRelayExitWorker(w)
 		delete(o.relayExitWorkers, id)
 	}
-	o.closeWarps(nil)
 }
 
 func (o *Orchestrator) pollLoop(ctx context.Context) {
@@ -241,14 +229,25 @@ func (o *Orchestrator) pollLoop(ctx context.Context) {
 	}
 }
 
-const workerStartStagger = 150 * time.Millisecond
+const (
+	workerStartStagger          = 150 * time.Millisecond
+	maxWorkerStartsPerReconcile = 512
+	startRetryBackoff           = 5 * time.Minute
+	workerStartConcurrency      = 16
+	workerStartPerProvider      = 3
+	workerStartTimeout          = 45 * time.Second
+)
 
-const maxWorkerStartsPerReconcile = 100
+type startAttempt struct {
+	key    RemoteKey
+	ctx    context.Context
+	cancel context.CancelFunc
+}
 
-// startRetryBackoff is how long a key waits after a failed start before it is tried again.
-// A provider that throttles this node answers every attempt with an error, and hammering
-// it keeps the block alive, so the wait has to outlast the provider's window.
-const startRetryBackoff = 5 * time.Minute
+type startResult struct {
+	w   *worker
+	err error
+}
 
 type cookieProvider interface {
 	ProvideCookies(cookieStr string)
@@ -394,7 +393,8 @@ func (o *Orchestrator) clearStartFailure(keyID string) {
 	delete(o.startRetryAt, keyID)
 }
 
-func (o *Orchestrator) avitoCookiesFor(keyID string) string {	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (o *Orchestrator) avitoCookiesFor(keyID string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	jars, err := o.client.ListKeyCookies(ctx)
 	if err != nil {
@@ -473,6 +473,7 @@ func (o *Orchestrator) reconcile(ctx context.Context) {
 	var toStart []RemoteKey
 	var toStop []*worker
 	o.mu.Lock()
+	o.desired = active
 	for id, w := range o.workers {
 		k, stillActive := active[id]
 		if !stillActive {
@@ -485,12 +486,14 @@ func (o *Orchestrator) reconcile(ctx context.Context) {
 			utils.Debugf("[NODEAGENT] restarting worker for key %s (doc/transport/e2e changed in the panel)", id)
 			toStop = append(toStop, w)
 			delete(o.workers, id)
-			toStart = append(toStart, k)
 		}
 	}
 
 	for id, k := range active {
 		if _, exists := o.workers[id]; exists {
+			continue
+		}
+		if k.Transport == "ok" {
 			continue
 		}
 		if o.startBackoffActive(id) {
@@ -511,48 +514,276 @@ func (o *Orchestrator) reconcile(ctx context.Context) {
 	for _, w := range toStop {
 		o.stopWorker(w)
 	}
-	if len(toStart) > maxWorkerStartsPerReconcile {
-		toStart = toStart[:maxWorkerStartsPerReconcile]
-	}
+	sort.Slice(toStart, func(i, j int) bool { return toStart[i].ID < toStart[j].ID })
 
-	// Worker starts are staggered outside o.mu so a cold start doesn't burst dozens of near-simultaneous connections from one exit-node IP, which looks like bot traffic to the doc providers.
-	for i, k := range toStart {
-		if i > 0 {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(workerStartStagger):
-			}
+	o.cancelStaleStarts(active)
+
+	launched := 0
+	for _, k := range toStart {
+		if launched >= maxWorkerStartsPerReconcile {
+			break
 		}
-
-		w, err := o.startWorker(k)
-		if err != nil {
-			o.noteStartFailure(k.ID)
-			o.reportRoomFailure(k, err)
-			// Port-range exhaustion is logged unconditionally (not gated behind --debug) since it otherwise fails silently, the same way, every poll cycle.
-			if o.cfg.ExitMode == nodetunnel.ExitModeRaw && strings.Contains(err.Error(), "no port range capacity") {
-				log.Printf("[NODEAGENT] key %s not started: %v - this node has reached its concurrent-key ceiling (raise it with --port-range-size, or run another node)", k.ID, err)
-			} else {
-				// A key that cannot start is the one thing an operator needs to see: without
-				// this line a blocked provider is indistinguishable from a key that is simply
-				// still waiting, and the panel shows an empty document for good.
-				o.warnThrottled("start-"+k.ID, "[NODEAGENT] key %s (%s) not started: %v", k.ID, k.Transport, err)
-				utils.Debugf("[NODEAGENT] failed to start worker for key %s: %v", k.ID, err)
-			}
+		a := o.reserveStart(ctx, k)
+		if a == nil {
 			continue
 		}
-		o.clearStartFailure(k.ID)
-		log.Printf("[NODEAGENT] key %s (%s): worker started", k.ID, k.Transport)
-
-		o.mu.Lock()
-		if o.keySessionHash != nil {
-			w.cookieHash = o.keySessionHash[k.ID]
-		}
-		o.workers[k.ID] = w
-		o.mu.Unlock()
+		launched++
+		go o.runStart(a)
 	}
-	o.sweepWarps()
 	o.logSummary()
+}
+
+func keyConfigChanged(a, b RemoteKey) bool {
+	if a.Transport != b.Transport || a.DocURL != b.DocURL || a.E2EEncryption != b.E2EEncryption {
+		return true
+	}
+	if a.E2EEncryption && a.Token != b.Token {
+		return true
+	}
+	if len(a.DocURLs) != len(b.DocURLs) {
+		return true
+	}
+	for i := range a.DocURLs {
+		if a.DocURLs[i] != b.DocURLs[i] {
+			return true
+		}
+	}
+	return false
+}
+
+func (o *Orchestrator) cancelStaleStarts(active map[string]RemoteKey) {
+	o.startMu.Lock()
+	for id, a := range o.starting {
+		k, ok := active[id]
+		if ok && !keyConfigChanged(a.key, k) {
+			continue
+		}
+		delete(o.starting, id)
+		a.cancel()
+	}
+	o.startMu.Unlock()
+}
+
+func (o *Orchestrator) reserveStart(parent context.Context, k RemoteKey) *startAttempt {
+	o.startMu.Lock()
+	defer o.startMu.Unlock()
+	if o.startRetryAt == nil {
+		o.startRetryAt = map[string]time.Time{}
+	}
+	if o.starting == nil {
+		o.starting = map[string]*startAttempt{}
+	}
+	if _, exists := o.starting[k.ID]; exists {
+		return nil
+	}
+	if until, ok := o.startRetryAt[k.ID]; ok && time.Now().Before(until) {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(parent)
+	a := &startAttempt{key: k, ctx: ctx, cancel: cancel}
+	o.starting[k.ID] = a
+	return a
+}
+
+func (o *Orchestrator) startTimeoutOr() time.Duration {
+	if o.startTimeout > 0 {
+		return o.startTimeout
+	}
+	return workerStartTimeout
+}
+
+func (o *Orchestrator) acquireStartSlot(a *startAttempt) bool {
+	o.startMu.Lock()
+	if o.startSlots == nil {
+		o.startSlots = make(chan struct{}, workerStartConcurrency)
+	}
+	if o.providerSlots == nil {
+		o.providerSlots = map[string]chan struct{}{}
+	}
+	if o.providerPace == nil {
+		o.providerPace = map[string]time.Time{}
+	}
+	prov := o.providerSlots[a.key.Transport]
+	if prov == nil {
+		prov = make(chan struct{}, workerStartPerProvider)
+		o.providerSlots[a.key.Transport] = prov
+	}
+	global := o.startSlots
+	o.startMu.Unlock()
+
+	select {
+	case prov <- struct{}{}:
+	case <-a.ctx.Done():
+		return false
+	}
+	select {
+	case global <- struct{}{}:
+	case <-a.ctx.Done():
+		<-prov
+		return false
+	}
+	if !o.paceProvider(a.key.Transport, a.ctx) {
+		<-global
+		<-prov
+		return false
+	}
+	return true
+}
+
+func (o *Orchestrator) paceProvider(provider string, ctx context.Context) bool {
+	for {
+		o.startMu.Lock()
+		now := time.Now()
+		next := o.providerPace[provider]
+		if !next.After(now) {
+			o.providerPace[provider] = now.Add(workerStartStagger)
+			o.startMu.Unlock()
+			return true
+		}
+		o.startMu.Unlock()
+		timer := time.NewTimer(next.Sub(now))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C:
+		}
+	}
+}
+
+func (o *Orchestrator) releaseStartSlot(provider string) {
+	o.startMu.Lock()
+	global := o.startSlots
+	prov := o.providerSlots[provider]
+	o.startMu.Unlock()
+	if global != nil {
+		<-global
+	}
+	if prov != nil {
+		<-prov
+	}
+}
+
+func (o *Orchestrator) runStart(a *startAttempt) {
+	if !o.acquireStartSlot(a) {
+		o.abandonStart(a, false)
+		return
+	}
+	defer o.releaseStartSlot(a.key.Transport)
+	if a.ctx.Err() != nil {
+		o.abandonStart(a, false)
+		return
+	}
+	startFn := o.startFn
+	if startFn == nil {
+		startFn = o.startWorker
+	}
+	done := make(chan startResult, 1)
+	go func() {
+		w, err := startFn(a.key)
+		done <- startResult{w: w, err: err}
+	}()
+	timer := time.NewTimer(o.startTimeoutOr())
+	defer timer.Stop()
+	select {
+	case r := <-done:
+		o.finishStart(a, r.w, r.err)
+	case <-a.ctx.Done():
+		o.abandonStart(a, false)
+		go o.discardLateStart(done)
+	case <-timer.C:
+		o.abandonStart(a, true)
+		go o.discardLateStart(done)
+	}
+}
+
+func (o *Orchestrator) discardLateStart(done <-chan startResult) {
+	r := <-done
+	if r.w != nil && r.err == nil {
+		o.stopWorker(r.w)
+	}
+}
+
+func (o *Orchestrator) abandonStart(a *startAttempt, timedOut bool) {
+	o.startMu.Lock()
+	own := o.starting[a.key.ID] == a
+	if own {
+		delete(o.starting, a.key.ID)
+		if timedOut {
+			if o.startRetryAt == nil {
+				o.startRetryAt = map[string]time.Time{}
+			}
+			o.startRetryAt[a.key.ID] = time.Now().Add(startRetryBackoff)
+		}
+	}
+	o.startMu.Unlock()
+	if own && timedOut {
+		o.reportStartFailure(a.key, fmt.Errorf("start did not finish within %s", o.startTimeoutOr()))
+	}
+}
+
+func (o *Orchestrator) finishStart(a *startAttempt, w *worker, err error) {
+	if err == nil && w == nil {
+		err = fmt.Errorf("key %s: start returned no worker", a.key.ID)
+	}
+	if err != nil {
+		o.startMu.Lock()
+		own := o.starting[a.key.ID] == a
+		if own {
+			delete(o.starting, a.key.ID)
+			if o.startRetryAt == nil {
+				o.startRetryAt = map[string]time.Time{}
+			}
+			o.startRetryAt[a.key.ID] = time.Now().Add(startRetryBackoff)
+		}
+		o.startMu.Unlock()
+		if own {
+			o.reportStartFailure(a.key, err)
+		}
+		return
+	}
+
+	o.startMu.Lock()
+	if o.starting[a.key.ID] != a {
+		o.startMu.Unlock()
+		o.stopWorker(w)
+		return
+	}
+	o.mu.Lock()
+	k, active := o.desired[a.key.ID]
+	if !active || keyConfigChanged(a.key, k) {
+		o.mu.Unlock()
+		delete(o.starting, a.key.ID)
+		o.startMu.Unlock()
+		o.stopWorker(w)
+		return
+	}
+	if _, exists := o.workers[a.key.ID]; exists {
+		o.mu.Unlock()
+		delete(o.starting, a.key.ID)
+		o.startMu.Unlock()
+		o.stopWorker(w)
+		return
+	}
+	if o.keySessionHash != nil {
+		w.cookieHash = o.keySessionHash[a.key.ID]
+	}
+	o.workers[a.key.ID] = w
+	delete(o.starting, a.key.ID)
+	delete(o.startRetryAt, a.key.ID)
+	o.mu.Unlock()
+	o.startMu.Unlock()
+	log.Printf("[NODEAGENT] key %s (%s): worker started", a.key.ID, a.key.Transport)
+}
+
+func (o *Orchestrator) reportStartFailure(k RemoteKey, err error) {
+	o.reportRoomFailure(k, err)
+	if o.cfg.ExitMode == nodetunnel.ExitModeRaw && strings.Contains(err.Error(), "no port range capacity") {
+		log.Printf("[NODEAGENT] key %s not started: %v - this node has reached its concurrent-key ceiling (raise it with --port-range-size, or run another node)", k.ID, err)
+		return
+	}
+	o.warnThrottled("start-"+k.ID, "[NODEAGENT] key %s (%s) not started: %v", k.ID, k.Transport, err)
+	utils.Debugf("[NODEAGENT] failed to start worker for key %s: %v", k.ID, err)
 }
 
 // reconcileRelayExits is the final-exit half of a cascade, polled on the same tick as the regular
@@ -609,7 +840,12 @@ func (o *Orchestrator) startRelayExitWorker(k RelayExitKey) (*relayExitWorker, e
 		}
 	}
 
-	relay := transport.NewUDPRelayTransport(net.JoinHostPort("0.0.0.0", strconv.Itoa(k.RelayPort)), "", k.Token, false, transport.DefaultConfig())
+	relay := transport.Transport(nil)
+	if k.Transport == "ok" {
+		relay = okrelay.NewListener(net.JoinHostPort("0.0.0.0", strconv.Itoa(k.RelayPort)), k.Token, transport.DefaultConfig())
+	} else {
+		relay = transport.NewUDPRelayTransport(net.JoinHostPort("0.0.0.0", strconv.Itoa(k.RelayPort)), "", k.Token, false, transport.DefaultConfig())
+	}
 	if err := relay.Start(); err != nil {
 		if portIdx >= 0 {
 			o.ports.release(portIdx)
@@ -779,6 +1015,21 @@ func (o *Orchestrator) startWorker(k RemoteKey) (*worker, error) {
 			return nil, fmt.Errorf("key %s: telemost transport doesn't support e2e_encryption yet", k.ID)
 		}
 		trans = yandex.NewTelemostBatched(k.DocURL, true, transport.DefaultConfig())
+	case "ktalk", "dion":
+		if k.E2EEncryption {
+			if portIdx >= 0 {
+				o.ports.release(portIdx)
+			}
+			return nil, fmt.Errorf("key %s: %s transport doesn't support e2e_encryption yet", k.ID, k.Transport)
+		}
+		conference, buildErr := newConferenceExitTransport(k.Transport, k.DocURL)
+		if buildErr != nil {
+			if portIdx >= 0 {
+				o.ports.release(portIdx)
+			}
+			return nil, fmt.Errorf("key %s: %w", k.ID, buildErr)
+		}
+		trans = conference
 	case "cupsonline":
 		if k.E2EEncryption {
 			if portIdx >= 0 {
@@ -837,24 +1088,10 @@ func (o *Orchestrator) startWorker(k RemoteKey) (*worker, error) {
 	}
 	tun := nodetunnel.NewTCPTunnelMode(trans, true, o.cfg.ExitMode)
 	tun.TuneFor(k.Transport)
-	warpFP := warpFingerprint(k)
-	if k.Warp != nil {
-		wt, werr := o.warpTunnel(k.Warp)
-		if werr != nil {
-			trans.Stop()
-			tun.Close()
-			if portIdx >= 0 {
-				o.ports.release(portIdx)
-			}
-			return nil, fmt.Errorf("key %s: warp: %w", k.ID, werr)
-		}
-		tun.SetOutboundDialer(wt.DialContext)
-	}
 	if portIdx >= 0 {
 		tun.SetPortRange(portStart, portEnd)
 	}
 	return &worker{
-		warpFP:        warpFP,
 		trans:         trans,
 		tun:           tun,
 		docURL:        label,
@@ -873,6 +1110,25 @@ func (o *Orchestrator) startWorker(k RemoteKey) (*worker, error) {
 // one-way until this was matched.
 func newMTSExitTransport(docURL string) transport.Transport {
 	return transport.NewCompressedTransport(mts.NewTransport(docURL, transport.DefaultConfig()))
+}
+
+func newManagedKtalkExitTransport(inner transport.Transport) transport.Transport {
+	return transport.NewCodecTransport(inner, transport.CodecBatched, false)
+}
+
+func newConferenceExitTransport(typ, docURL string) (transport.Transport, error) {
+	opts := registry.Options{Base: transport.DefaultConfig(), IsExit: true}
+	if typ != "ktalk" {
+		return registry.NewBatchedConference(typ, docURL, opts)
+	}
+	if strings.TrimSpace(docURL) == "" {
+		return nil, fmt.Errorf("ktalk: doc_url is required")
+	}
+	inner, err := registry.New(typ, strings.TrimSpace(docURL), nil, opts)
+	if err != nil {
+		return nil, err
+	}
+	return newManagedKtalkExitTransport(inner), nil
 }
 
 func (o *Orchestrator) stopWorker(w *worker) {
@@ -980,84 +1236,6 @@ func (o *Orchestrator) heartbeatLoop(ctx context.Context) {
 			if err := o.client.Heartbeat(ctx); err != nil {
 				utils.Debugf("[NODEAGENT] heartbeat failed: %v", err)
 			}
-		}
-	}
-}
-
-func warpConfig(w *RemoteWarp) warp.Config {
-	return warp.Config{ProfileID: w.ProfileID, PrivateKey: w.PrivateKey, PeerPublicKey: w.PeerPublicKey,
-		Endpoint: w.Endpoint, AddressV4: w.AddressV4, AddressV6: w.AddressV6}
-}
-
-func warpFingerprint(k RemoteKey) string {
-	if k.Warp == nil || k.IsRelayed() {
-		return ""
-	}
-	return warpConfig(k.Warp).Fingerprint()
-}
-
-// warpTunnel shares one WireGuard link per WARP profile across every key that uses it; a key never falls back to the node's own address when the link is down.
-func (o *Orchestrator) warpTunnel(w *RemoteWarp) (*warp.Tunnel, error) {
-	cfg := warpConfig(w)
-	fp := cfg.Fingerprint()
-	o.warpMu.Lock()
-	defer o.warpMu.Unlock()
-	if t, ok := o.warps[fp]; ok {
-		return t, nil
-	}
-	t, err := warp.New(cfg)
-	if err != nil {
-		return nil, err
-	}
-	o.warps[fp] = t
-	go o.watchWarp(fp, t)
-	return t, nil
-}
-
-// watchWarp says in the log, once and plainly, whether the link to Cloudflare carries traffic - a blocked UDP port shows up as slow or missing sites, not as an error.
-func (o *Orchestrator) watchWarp(fp string, t *warp.Tunnel) {
-	for attempt := 1; attempt <= 6; attempt++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		ok, rtt, err := t.Probe(ctx)
-		cancel()
-		switch {
-		case err == nil && ok:
-			log.Printf("[WARP] link is up: traffic leaves as WARP, probe took %dms", rtt.Milliseconds())
-			return
-		case err == nil:
-			log.Printf("[WARP] link answers but the traffic is not WARP (attempt %d)", attempt)
-		default:
-			log.Printf("[WARP] no answer through the link (attempt %d): %v - check that this node can send UDP to Cloudflare on port 2408", attempt, err)
-		}
-		o.warpMu.Lock()
-		_, alive := o.warps[fp]
-		o.warpMu.Unlock()
-		if !alive {
-			return
-		}
-		time.Sleep(time.Duration(attempt) * 10 * time.Second)
-	}
-}
-
-func (o *Orchestrator) sweepWarps() {
-	o.mu.Lock()
-	inUse := make(map[string]bool, len(o.workers))
-	for _, w := range o.workers {
-		if w.warpFP != "" {
-			inUse[w.warpFP] = true
-		}
-	}
-	o.mu.Unlock()
-	o.closeWarps(inUse)
-}
-
-func (o *Orchestrator) closeWarps(keep map[string]bool) {
-	o.warpMu.Lock()
-	defer o.warpMu.Unlock()
-	for fp, t := range o.warps {
-		if !keep[fp] {
-			t.Close()
-			delete(o.warps, fp)
 		}
 	}
 }
