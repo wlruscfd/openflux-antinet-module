@@ -4,10 +4,10 @@
     "openflux"
   ],
   "name": "OpenFlux",
-  "description": "TCP-туннель поверх облачных сервисов и мессенджеров: Яндекс.Документы, Яндекс.Доски, Яндекс Телемост, Cups, Mail.ru, MTS Link, MAX, Bitrix24, DION, Контур.Толк, PRUFFME. Транспорт и шифрование выбираются ссылкой от вашего сервера. Требуется свой exit-node OpenFlux.",
+  "description": "TCP-туннель поверх облачных сервисов и мессенджеров: Телемост, Cups, Mail.ru, MTS Link, Bitrix24, DION, Контур.Толк, PRUFFME. Транспорт и шифрование выбираются ссылкой от вашего сервера. Требуется свой exit-node OpenFlux.",
   "homepage": "https://github.com/p1neappleXpress/OpenFlux",
   "updateUrl": "https://raw.githubusercontent.com/wlruscfd/openflux-antinet-module/main/antinet-module.json",
-  "version": "1.6.1",
+  "version": "1.6.2",
   "license": "GPL-3.0-or-later",
   "handoverMode": "signal",
   "hostEvents": [
@@ -43,34 +43,6 @@
       "description": "Как часто слать пустое сообщение, чтобы канал мессенджера не закрыли по простою. Реже — меньше следов, но выше риск обрыва."
     },
     {
-      "key": "captchaMode",
-      "type": "enum",
-      "label": "Проверка Яндекса",
-      "default": "auto",
-      "options": [
-        {
-          "value": "auto",
-          "label": "Авто, окно при необходимости"
-        },
-        {
-          "value": "wv",
-          "label": "Всегда окно"
-        },
-        {
-          "value": "off",
-          "label": "Не решать (PoW внутри модуля)"
-        }
-      ],
-      "description": "Как проходить проверку Яндекс.Документов. «Авто» сначала решает её внутри модуля, а окно открывает только если не вышло. «Всегда окно» открывает окно сразу и тратит ресурсы модуля впустую. «Не решать» оставляет только внутренний PoW."
-    },
-    {
-      "key": "manualCookies",
-      "type": "string",
-      "label": "Cookie Яндекса (вручную)",
-      "default": "",
-      "description": "Заголовок Cookie, который браузер шлёт на docs.yandex.ru после прохождения проверки (например, document.cookie из консоли браузера на странице документа). Нужен, если ваша версия AntiNet не умеет отдавать cookie из окна проверки. Это секрет сессии: он хранится в настройках AntiNet."
-    },
-    {
       "key": "debugLog",
       "type": "bool",
       "label": "Подробный лог",
@@ -88,7 +60,7 @@
     "ldflags": "-checklinkname=0",
     "upstream": {
       "url": "https://github.com/wlruscfd/openflux-server",
-      "base": "5f59937e95c5e8796c678b3244bec48e5db063ba",
+      "base": "d031a60d0866f448e31ce7b71fe919746d79ee3a",
       "take": "ours"
     }
   }

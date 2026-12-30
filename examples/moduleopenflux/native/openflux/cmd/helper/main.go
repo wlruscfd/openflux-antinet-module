@@ -10,7 +10,8 @@
 //	moduleCall(verb, arg string) string
 //
 // Data-plane — порт клиентской половины https://github.com/p1neappleXpress/OpenFlux (GPL-3.0):
-// SOCKS5 → netstack → сырые IPv4-пакеты → транспорт (Yandex Docs / MAX) → exit-node.
+// SOCKS5 → netstack → сырые IPv4-пакеты → транспорт (DION / Telemost / KTalk / Mail.ru / MTS / Cups /
+// script) → exit-node.
 package main
 
 import (
@@ -24,10 +25,8 @@ import (
 	"log"
 	"net"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -36,7 +35,6 @@ import (
 	"github.com/p1neappleXpress/OpenFlux/transport/cupsonline"
 	"github.com/p1neappleXpress/OpenFlux/transport/mailru"
 	"github.com/p1neappleXpress/OpenFlux/transport/mts"
-	"github.com/p1neappleXpress/OpenFlux/transport/oneme"
 	"github.com/p1neappleXpress/OpenFlux/transport/registry"
 	"github.com/p1neappleXpress/OpenFlux/transport/yandex"
 	"github.com/p1neappleXpress/OpenFlux/utils"
@@ -44,38 +42,29 @@ import (
 
 // ── Ссылка ────────────────────────────────────────────────────────────────────────────────────
 //
-// Грамматика (апстрим, https://github.com/p1neappleXpress/OpenFlux):
+// Грамматика форка (https://github.com/wlruscfd/openflux-server):
 //
-//	openflux://yandex?url=<urlencoded адрес документа Яндекс.Документов>[#Имя]
-//	openflux://oneme?token=<токен MAX>&uid=<id собеседника>[#Имя]
-//
-// Схема ОДНА (`openflux`), а транспорт — первый сегмент. Так сделано намеренно: `yandex://` и
-// `oneme://` — слишком общие имена, чтобы занимать их в реестре схем хоста, а различать транспорты
-// внутри своей схемы модулю ничего не стоит.
-//
-// У апстрима формата ссылки нет вовсе — он конфигурируется флагами CLI (`-transport`, `-url`,
-// `-maxToken`, `-maxUid`), поэтому имена параметров взяты оттуда один в один.
-//
-// Плюс форма нашего форка (openflux-server, https://github.com/wlruscfd/openflux-server) — ссылка,
-// которую выдаёт controlplane/админ-панель на созданный ключ (см. её buildDeepLink):
-//
+//	openflux://<transport>?url=<urlencoded адрес>[&key=<токен ключа>&e2e=1][#Имя]
 //	openflux://import?data=<base64url-JSON без паддинга>
+//
+// Схема ОДНА (`openflux`), а транспорт — первый сегмент. Поддерживаемые транспорты:
+// mailru, mts, telemost, cupsonline, ktalk, dion, script, bitrix, pruffme, bitrix-call.
+// Пустой или неизвестный транспорт — явная ошибка; у глубокой ссылки без transport
+// подставляется живой дефолт `dion` (D-17).
+//
+// Форма `import` — ссылка, которую выдаёт controlplane/админ-панель на созданный ключ
+// (см. её buildDeepLink):
+//
 //	JSON = {"name","mode":"key","control_url","key_token","doc_url","transport"}
 //
 // doc_url/transport лежат в самой ссылке (как и Android-приложение форка, этот модуль НЕ ходит на
 // control_url за ними: такой запрос шёл бы на голый IP без маскировки транспорта, и сеть, уже
 // блокирующая прямой доступ к нему, заблокирует и его). control_url/key_token принимаются, но не
-// используются — у модуля нет своей проверки квоты ключа. Публикуется параллельно апстримной форме
-// и не заменяет её: они разбираются одним декодером (parseOpenFluxLink), различаясь только первым
-// сегментом (`import` вместо имени транспорта).
+// используются — у модуля нет своей проверки квоты ключа.
 const (
 	linkScheme          = "openflux"
 	linkHostImport      = "import" // openflux://import?data=... — см. decodeImportLink
-	transportYandex     = "yandex"
-	transportOneMe      = "oneme"
-	transportVolga      = "volga"
 	transportMailru     = "mailru"
-	transportBoards     = "boards"
 	transportMTS        = "mts"
 	transportTelemost   = "telemost"
 	transportCups       = "cupsonline"
@@ -85,7 +74,6 @@ const (
 	transportBitrix     = "bitrix"
 	transportPruffme    = "pruffme"
 	transportBitrixCall = "bitrix-call"
-	transportMulti      = "yandex_multistream"
 	defaultDialSec      = 15
 	defaultKeepSec      = 10
 	readyWaitBudget     = 90 * time.Second // см. waitTransportUp
@@ -110,23 +98,14 @@ type ofStrings struct {
 	// По строке на ПРИЧИНУ события хоста (MODULE_API §2.8). Раздельно, а не один текст с
 	// подстановкой: юзер читает их в общем логе, и «сменилась сеть» на месте «проба не прошла»
 	// — не стилистика, а неверный факт (ровно это и печаталось, пока причина была одна).
-	handoverLog             string
-	netLostLog              string
-	netBackLog              string
-	stallLog                string
-	dnsUpdatedFmt           string // %d — сколько резолверов прислал хост
-	attemptFailedFmt        string // %s попытка, %s причина, %s текст, %s пауза (сек)
-	attemptFailedPlainFmt   string // %s — исходная строка события
-	transportUpFmt          string // %s — номер попытки
-	captchaWindowTitle      string
-	captchaWindowText       string
-	captchaNoHostSupportFmt string // %s — что объявил хост
-	manualCookiesFmt        string // %d — сколько cookie из настройки
-	captchaOpenedFmt        string // %s — что объявил хост
-	captchaAnsweredFmt      string // %d cookie, %s откуда
-	captchaClosedLog        string
-	captchaNoCookiesLog     string
-	captchaGotCookiesLog    string
+	handoverLog           string
+	netLostLog            string
+	netBackLog            string
+	stallLog              string
+	dnsUpdatedFmt         string // %d — сколько резолверов прислал хост
+	attemptFailedFmt      string // %s попытка, %s причина, %s текст, %s пауза (сек)
+	attemptFailedPlainFmt string // %s — исходная строка события
+	transportUpFmt        string // %s — номер попытки
 }
 
 var ofStringsRU = ofStrings{
@@ -145,15 +124,6 @@ var ofStringsRU = ofStrings{
 	attemptFailedFmt:        "OpenFlux: попытка %s не удалась, причина %s (%s), следующая через %sс",
 	attemptFailedPlainFmt:   "OpenFlux: попытка соединения не удалась: %s",
 	transportUpFmt:          "OpenFlux: транспорт поднят (попытка %s)",
-	captchaWindowTitle:      "Проверка Яндекса",
-	captchaWindowText:       "Пройдите проверку в этом окне — оно закроется само, когда проверка будет пройдена.",
-	captchaNoHostSupportFmt: "OpenFlux: хост не объявил ни webview.cookies, ни webview.bridge (объявлено: %s) — окно проверки не сможет вернуть cookie, обновите AntiNet",
-	manualCookiesFmt:        "OpenFlux: подаю транспорту cookie из настройки (%d шт.)",
-	captchaOpenedFmt:        "OpenFlux: открываю окно проверки (хост объявил: %s)",
-	captchaAnsweredFmt:      "OpenFlux: окно проверки ответило: cookie %d (%s)",
-	captchaClosedLog:        "OpenFlux: окно проверки закрыто без результата",
-	captchaNoCookiesLog:     "OpenFlux: окно проверки не вернуло cookie — хост не отдал их ответом, обновите AntiNet",
-	captchaGotCookiesLog:    "OpenFlux: cookie из окна проверки получены, переподключаю транспорт",
 }
 
 var ofStringsEN = ofStrings{
@@ -172,15 +142,6 @@ var ofStringsEN = ofStrings{
 	attemptFailedFmt:        "OpenFlux: attempt %s failed, reason %s (%s), next in %ss",
 	attemptFailedPlainFmt:   "OpenFlux: connection attempt failed: %s",
 	transportUpFmt:          "OpenFlux: transport is up (attempt %s)",
-	captchaWindowTitle:      "Yandex check",
-	captchaWindowText:       "Pass the check in this window - it closes by itself once the check is passed.",
-	captchaNoHostSupportFmt: "OpenFlux: the host declares neither webview.cookies nor webview.bridge (declared: %s) - the check window cannot return cookies, update AntiNet",
-	manualCookiesFmt:        "OpenFlux: handing the transport the cookies from the setting (%d)",
-	captchaOpenedFmt:        "OpenFlux: opening the check window (host declared: %s)",
-	captchaAnsweredFmt:      "OpenFlux: the check window answered: %d cookies (%s)",
-	captchaClosedLog:        "OpenFlux: the check window was closed without a result",
-	captchaNoCookiesLog:     "OpenFlux: the check window returned no cookies - the host did not hand them back, update AntiNet",
-	captchaGotCookiesLog:    "OpenFlux: cookies from the check window received, reconnecting the transport",
 }
 
 var ofText = ofStringsEN
@@ -195,19 +156,16 @@ func ofStringsFor(lang string) ofStrings {
 // openFluxLink — разобранная ссылка. Поля повторяют флаги апстрима, чтобы сверка «что приехало»
 // сводилась к чтению одной структуры.
 type openFluxLink struct {
-	Transport string   // yandex | volga | mailru | boards | mts | yandex_multistream | oneme
-	URL       string   // doc-транспорты: адрес документа/доски
-	URLs      []string // yandex_multistream: адреса документов, по одному на поток
-	Token     string   // oneme: токен MAX
-	UID       int64    // oneme: id собеседника (exit-node)
-	KeyToken  string   // токен ключа controlplane: из него выводятся ключи E2E
-	E2E       bool     // сквозное шифрование: exit-node ждёт его, если ключ создан с e2e
-	Name      string   // фрагмент ссылки — имя для карточки конфига
+	Transport string // mailru | mts | telemost | cupsonline | ktalk | dion | script | bitrix | pruffme | bitrix-call
+	URL       string // адрес документа/доски/комнаты
+	KeyToken  string // токен ключа controlplane: из него выводятся ключи E2E
+	E2E       bool   // сквозное шифрование: exit-node ждёт его, если ключ создан с e2e
+	Name      string // фрагмент ссылки — имя для карточки конфига
 }
 
 func isDocTransport(name string) bool {
 	switch name {
-	case transportYandex, transportVolga, transportMailru, transportBoards, transportMTS, transportTelemost, transportCups, transportKtalk, transportDion:
+	case transportMailru, transportMTS, transportTelemost, transportCups, transportKtalk, transportDion:
 		return true
 	}
 	return false
@@ -231,16 +189,6 @@ func parseBoolParam(v string) bool {
 		return true
 	}
 	return false
-}
-
-func nonEmptyTrimmed(in []string) []string {
-	var out []string
-	for _, s := range in {
-		if s = strings.TrimSpace(s); s != "" {
-			out = append(out, s)
-		}
-	}
-	return out
 }
 
 // parseOpenFluxLink — ЕДИНЫЙ декодер ссылки: его зовут и коннект-путь, и `summarize`, и
@@ -275,9 +223,6 @@ func parseOpenFluxLink(raw string) (openFluxLink, error) {
 		return imported, nil
 	}
 
-	if host == "multistream" {
-		host = transportMulti
-	}
 	l.Transport = host
 	l.KeyToken = strings.TrimSpace(q.Get("key"))
 	l.E2E = parseBoolParam(q.Get("e2e"))
@@ -287,25 +232,10 @@ func parseOpenFluxLink(raw string) (openFluxLink, error) {
 		if l.URL == "" {
 			return l, fmt.Errorf("%s: missing url=", l.Transport)
 		}
-	case l.Transport == transportMulti:
-		l.URLs = nonEmptyTrimmed(q["url"])
-		if len(l.URLs) < 2 {
-			return l, fmt.Errorf("%s: needs at least two url= parameters", transportMulti)
-		}
-		l.URL = l.URLs[0]
-	case l.Transport == transportOneMe:
-		l.Token = strings.TrimSpace(q.Get("token"))
-		if l.Token == "" {
-			return l, fmt.Errorf("%s: missing token=", transportOneMe)
-		}
-		uid, cerr := strconv.ParseInt(strings.TrimSpace(q.Get("uid")), 10, 64)
-		if cerr != nil || uid == 0 {
-			return l, fmt.Errorf("%s: missing or malformed uid=", transportOneMe)
-		}
-		l.UID = uid
 	default:
-		return l, fmt.Errorf("unknown transport %q (want %s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s)", l.Transport,
-			transportYandex, transportVolga, transportMailru, transportBoards, transportMTS, transportTelemost, transportCups, transportKtalk, transportDion, transportBitrix, transportPruffme, transportBitrixCall, transportMulti, transportOneMe)
+		return l, fmt.Errorf("unknown transport %q (want %s|%s|%s|%s|%s|%s|%s|%s|%s|%s)", l.Transport,
+			transportMailru, transportMTS, transportTelemost, transportCups, transportKtalk, transportDion,
+			transportScript, transportBitrix, transportPruffme, transportBitrixCall)
 	}
 	return l, nil
 }
@@ -331,7 +261,7 @@ func decodeImportLink(q url.Values) (openFluxLink, error) {
 
 	l.Transport = strings.ToLower(str("transport"))
 	if l.Transport == "" {
-		l.Transport = transportYandex
+		l.Transport = transportDion
 	}
 	l.Name = str("name")
 	l.KeyToken = str("key_token")
@@ -343,37 +273,17 @@ func decodeImportLink(q url.Values) (openFluxLink, error) {
 		if l.URL == "" {
 			return l, fmt.Errorf("import: missing doc_url")
 		}
-	case l.Transport == transportMulti:
-		if list, ok := m["doc_urls"].([]any); ok {
-			for _, v := range list {
-				s, _ := v.(string)
-				l.URLs = append(l.URLs, s)
-			}
-		}
-		l.URLs = nonEmptyTrimmed(l.URLs)
-		if len(l.URLs) < 2 {
-			return l, fmt.Errorf("import: %s needs at least two doc_urls", transportMulti)
-		}
-		l.URL = l.URLs[0]
 	default:
 		return l, fmt.Errorf("import: unsupported transport %q", l.Transport)
 	}
 	return l, nil
 }
 
-// server — что показать в карточке конфига как «сервер». Для yandex это хост документа, для
-// oneme — сигнальный хост MAX плюс id собеседника: два конфига одного транспорта обязаны
-// РАЗЛИЧАТЬСЯ в списке, иначе карточка врёт.
+// server — что показать в карточке конфига как «сервер»: хост адреса.
 func (l openFluxLink) server() string {
-	if l.Transport == transportOneMe {
-		return "max.ru:" + strconv.FormatInt(l.UID, 10)
-	}
 	host := l.URL
 	if u, err := url.Parse(l.URL); err == nil && u.Host != "" {
 		host = u.Host
-	}
-	if n := len(l.URLs); n > 1 {
-		return fmt.Sprintf("%s (+%d)", host, n-1)
 	}
 	return host
 }
@@ -383,37 +293,24 @@ func shortHash(parts ...string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// accountID — канал на стороне сервера, который занимает ссылка: тот же документ (или тот же
-// собеседник MAX) — одна «учётка», и хост не держит двух живых сессий на неё, то есть пинг не
-// ломает уже подключённый канал (MODULE_API §2.2).
+// accountID — канал на стороне сервера, который занимает ссылка: тот же документ/комната — одна
+// «учётка», и хост не держит двух живых сессий на неё, то есть пинг не ломает уже подключённый
+// канал (MODULE_API §2.2).
 func (l openFluxLink) accountID() string {
-	if l.Transport == transportOneMe {
-		return shortHash(l.Transport, strconv.FormatInt(l.UID, 10))
-	}
-	urls := l.URLs
-	if len(urls) == 0 {
-		urls = []string{l.URL}
-	}
-	return shortHash(append([]string{l.Transport}, urls...)...)
+	return shortHash(l.Transport, l.URL)
 }
 
 // sessionID — отпечаток всего, чем helper пользуется из ссылки: ссылки с равным отпечатком работают
 // одинаково (различаются только именем), и одна живая сессия обслуживает обе. Хешируется, чтобы
 // токен ключа не попал в журналы хоста.
 func (l openFluxLink) sessionID() string {
-	return shortHash(l.accountID(), l.Token, l.KeyToken, strconv.FormatBool(l.E2E))
+	return shortHash(l.accountID(), l.KeyToken, strconv.FormatBool(l.E2E))
 }
 
 // displayName — имя для карточки: фрагмент ссылки, иначе — осмысленный дефолт по транспорту.
 func (l openFluxLink) displayName() string {
 	if l.Name != "" {
 		return l.Name
-	}
-	if l.Transport == transportOneMe {
-		return "OpenFlux MAX"
-	}
-	if l.Transport == transportMulti {
-		return "OpenFlux Multistream"
 	}
 	return "OpenFlux " + strings.ToUpper(l.Transport[:1]) + l.Transport[1:]
 }
@@ -455,18 +352,6 @@ func normalizeOpenFlux(raw string) string {
 				q.Set("e2e", "1")
 			}
 		}
-	case tr == transportOneMe:
-		uid := str("uid")
-		if uid == "" {
-			if f, ok := m["uid"].(float64); ok {
-				uid = strconv.FormatInt(int64(f), 10)
-			}
-		}
-		if str("token") == "" || uid == "" {
-			return ""
-		}
-		q.Set("token", str("token"))
-		q.Set("uid", uid)
 	default:
 		return ""
 	}
@@ -510,9 +395,7 @@ func realMain(configContent, resolversPath, profileDir, protectPath string, list
 	cfg := parseConfig(configContent)
 	s := ofStringsFor(cfg["APP_LANG"])
 	ofText = s
-	hostFeaturesRaw = cfg["HOST_FEATURES"]
-	log.Printf("host features: %q", hostFeaturesRaw) // §2.9: текст для юзера — на языке AntiNet
-	port, _ := strconv.Atoi(cfg["LISTEN_PORT"])      // 0 = эфемерный (ядро выберет)
+	port, _ := strconv.Atoi(cfg["LISTEN_PORT"]) // 0 = эфемерный (ядро выберет)
 	user := cfg["SOCKS_USER"]
 	pass := cfg["SOCKS_PASS"]
 
@@ -539,15 +422,15 @@ func realMain(configContent, resolversPath, profileDir, protectPath string, list
 	// ТОЛЬКО TCP (см. ниже), резолвить внутри него нечего.
 	resolver := newProtectedResolver(cfg["DNS_SERVERS"], protectPath)
 
-	// ДОЗВОН самого транспорта (документ Яндекса / сигнальный хост MAX) — глобально, package-level
-	// (transport/protect.go, дословная копия openflux-server): вендорный код внутри yandex.go/oneme
-	// не принимает dial параметром конструктора, а зовёт transport.ProtectedDialer() сам.
+	// ДОЗВОН самого транспорта — глобально, package-level (transport/protect.go, дословная копия
+	// openflux-server): вендорный код внутри транспорта не принимает dial параметром конструктора,
+	// а зовёт transport.ProtectedDialer() сам.
 	// protectFdFunc — канон shared/protect. РЕЗОЛВ через этот глобал больше не идёт: им занят
 	// канон (ниже), которому protect приходит явным параметром.
 	transport.SetProtector(func(fd int) bool { return protectFdFunc(protectPath)(int32(fd)) })
-	// Bootstrap-резолверу транспорта отдаются ФИЗИЧЕСКИЕ DNS хоста: свои хосты (docs.yandex.ru
-	// и т.п.) он иначе резолвил бы через захардкоженные публичные серверы transport/protect.go,
-	// недостижимые в сетях, где провайдер отдаёт только свой резолвер.
+	// Bootstrap-резолверу транспорта отдаются ФИЗИЧЕСКИЕ DNS хоста: свои хосты он иначе резолвил
+	// бы через захардкоженные публичные серверы transport/protect.go, недостижимые в сетях, где
+	// провайдер отдаёт только свой резолвер.
 	//
 	// ⛔ Список серверов разбирает ОДИН парсер — канонный (`newProtectedResolver` выше), и
 	// владеет им резолвер. Bootstrap получает ЕГО снимок, а не второй разбор той же строки:
@@ -555,7 +438,7 @@ func realMain(configContent, resolversPath, profileDir, protectPath string, list
 	// `ip:53`), и ровно так же разъезжались бы дальше на каждой правке. Та же форма — в
 	// обработчике `dns=` ниже: один writer, один снимок обоим потребителям.
 	transport.SetBootstrapDNSServers(resolver.currentServers())
-	// Резолвер для ВСЕГО остального кода модуля (вендорный `yandex.go`/`oneme` резолвит через
+	// Резолвер для ВСЕГО остального кода модуля (вендорный транспорт резолвит через
 	// `net.DefaultResolver`) — канонная прокладка shared/dns, а не своя копия в transport/.
 	// Провайдером идёт `transport.BootstrapDNSServers`: список остаётся ЖИВЫМ, поэтому `dns=`
 	// доезжает и сюда, не пересоздавая резолвер.
@@ -573,24 +456,20 @@ func realMain(configContent, resolversPath, profileDir, protectPath string, list
 		tcfg.KeepAliveInterval = keepAlive
 	}
 
-	mode := parseCaptchaMode(cfg["SETTING_captchaMode"])
-	built, err := buildTransport(link, tcfg, mode, profileDir)
+	built, err := buildTransport(link, tcfg, profileDir)
 	if err != nil {
 		emitLog(s.badLinkFmt, err)
 		emitStatus(statusFatal, "bad link")
 		log.Fatalf("build transport: %v", err)
 	}
 	trans, hoTransport := built.trans, built.handover
-	attachCaptchaSolver(trans, built.cookies, profileDir, mode)
+	attachTransportEvents(trans)
 
 	emitProgress(s.openingTransportFmt, link.Transport)
 	if err := trans.Start(); err != nil {
 		emitLog(s.transportStartFailedFmt, err)
 		emitStatus(statusFatal, "transport start failed")
 		log.Fatalf("transport start: %v", err)
-	}
-	if n := applyManualCookies(cfg["SETTING_manualCookies"], built.cookies); n > 0 {
-		emitLog(s.manualCookiesFmt, n)
 	}
 
 	// Хендовер: дескриптор объявляет `handoverMode: "signal"` + `hostEvents` (все четыре причины,
@@ -688,7 +567,6 @@ func realMain(configContent, resolversPath, profileDir, protectPath string, list
 	}
 	actualPort := ln.Addr().(*net.TCPAddr).Port
 
-	sessionReady.Store(true)
 	if err := writeReady(profileDir, actualPort); err != nil {
 		emitLog(s.writeReadyFailedFmt, err)
 		emitStatus(statusFatal, "write ready marker failed")
@@ -705,13 +583,11 @@ func realMain(configContent, resolversPath, profileDir, protectPath string, list
 	return 0
 }
 
-// builtTransport — собранный по ссылке транспорт плюс те его грани, которые модулю нужны отдельно:
-// хендовер и приём cookie из окна проверки. Обёртки (шифрование, батчинг) эти методы не поднимают,
-// поэтому брать их с обёртки нельзя — проверка типа молча дала бы false.
+// builtTransport — собранный по ссылке транспорт плюс хендовер: обёртки (шифрование, батчинг)
+// метод Handover не поднимают, поэтому брать его с обёртки нельзя — проверка типа молча дала бы false.
 type builtTransport struct {
 	trans    transport.Transport
 	handover handoverer
-	cookies  transport.CookieProvider
 }
 
 type reconnectHandover struct{ t transport.Transport }
@@ -721,7 +597,7 @@ func (r reconnectHandover) Handover() { transport.ForceReconnect(r.t) }
 // buildTransport повторяет сборку клиента openflux-server (mobile.buildTransport): способ упаковки
 // и шифрования обязан совпасть с тем, что ждёт exit-node для этого ключа, иначе транспорт поднимется,
 // а кадры друг друга стороны разобрать не смогут.
-func buildTransport(link openFluxLink, tcfg transport.TransportConfig, mode captchaMode, profileDir string) (builtTransport, error) {
+func buildTransport(link openFluxLink, tcfg transport.TransportConfig, profileDir string) (builtTransport, error) {
 	e2e := link.E2E && link.KeyToken != ""
 	wrapGeneric := func(inner transport.Transport) transport.Transport {
 		if e2e {
@@ -729,44 +605,8 @@ func buildTransport(link openFluxLink, tcfg transport.TransportConfig, mode capt
 		}
 		return transport.NewCompressedTransport(inner)
 	}
-	newYandexDoc := func(docURL string, streamIdx int) *yandex.YandexDocsTransport {
-		yt := yandex.NewYandexDocsTransport(docURL, tcfg)
-		// Без явного режима поле пустое, а пустое — это Off: транспорт отдаёт errCaptchaBlocked, не
-		// пробуя решить, и модуль не поднимается никогда.
-		yt.SetCaptchaSolveMode(captchaSolveModeFor(mode))
-		switch {
-		case !e2e:
-			yt.EnableSelfCompression()
-		case streamIdx >= 0:
-			yt.EnableEncryptedSelfCompressionForStream(link.KeyToken, false, streamIdx)
-		default:
-			yt.EnableEncryptedSelfCompression(link.KeyToken, false)
-		}
-		return yt
-	}
 
 	switch link.Transport {
-	case transportYandex:
-		yt := newYandexDoc(link.URL, -1)
-		return builtTransport{trans: yt, handover: yt, cookies: yt}, nil
-	case transportMulti:
-		streams := make([]transport.Transport, len(link.URLs))
-		for i, docURL := range link.URLs {
-			streams[i] = newYandexDoc(docURL, i)
-		}
-		ms := transport.NewMultiStreamTransport(streams)
-		return builtTransport{trans: ms, handover: reconnectHandover{ms}, cookies: ms}, nil
-	case transportVolga:
-		vt := yandex.NewYandexVolgaTransport(link.URL, tcfg)
-		return builtTransport{trans: wrapGeneric(vt), handover: reconnectHandover{vt}}, nil
-	case transportBoards:
-		bt := yandex.NewBoardsTransport(link.URL, tcfg)
-		bt.SetCaptchaSolveMode(captchaSolveModeFor(mode))
-		var inner transport.Transport = bt
-		if e2e {
-			inner = transport.NewTokenEncryptedTransport(inner, link.KeyToken, false)
-		}
-		return builtTransport{trans: yandex.NewBoardsBatched(inner), handover: reconnectHandover{bt}, cookies: bt}, nil
 	case transportMailru:
 		mt := mailru.NewMailruDocsTransport(link.URL, tcfg)
 		return builtTransport{trans: wrapGeneric(mt), handover: reconnectHandover{mt}}, nil
@@ -779,9 +619,6 @@ func buildTransport(link openFluxLink, tcfg transport.TransportConfig, mode capt
 	case transportCups:
 		ct := cupsonline.NewCupsonlineTransport(link.URL, tcfg, true)
 		return builtTransport{trans: transport.NewBatchedTransport(ct), handover: reconnectHandover{ct}}, nil
-	case transportOneMe:
-		ot := oneme.NewOneMeTransport(false, link.Token, link.UID, tcfg)
-		return builtTransport{trans: wrapGeneric(ot), handover: ot}, nil
 	case transportKtalk:
 		if link.E2E {
 			return builtTransport{}, fmt.Errorf("%s does not support e2e_encryption", link.Transport)
@@ -835,26 +672,6 @@ func buildTransport(link openFluxLink, tcfg transport.TransportConfig, mode capt
 	return builtTransport{}, fmt.Errorf("unsupported transport %q", link.Transport)
 }
 
-// applyManualCookies подаёт транспорту cookie из настройки `manualCookies`: путь, не зависящий от
-// того, умеет ли хост отдавать cookie из окна проверки. Возвращает число принятых пар.
-func applyManualCookies(raw string, provider transport.CookieProvider) int {
-	raw = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "Cookie:"))
-	if raw == "" || provider == nil {
-		return 0
-	}
-	pairs := 0
-	for _, part := range strings.Split(raw, ";") {
-		if name, _, ok := strings.Cut(strings.TrimSpace(part), "="); ok && name != "" {
-			pairs++
-		}
-	}
-	if pairs == 0 {
-		return 0
-	}
-	provider.ProvideCookies(raw)
-	return pairs
-}
-
 // settingDuration — значение настройки в секундах (MODULE_API §2.11). Непарсящееся/нулевое →
 // дефолт: хост ВСЕГДА шлёт значение, но модуль обязан пережить и пустое.
 func settingDuration(cfg map[string]string, key string, defSec int) time.Duration {
@@ -901,7 +718,7 @@ func waitTransportUpFor(t transport.Transport, budget time.Duration) bool {
 		// модуль ждал молча, пока его не снимет хост по своему READY_TIMEOUT. Вторая половина
 		// той же перевёрнутости: при пропавшей сети бюджет, наоборот, истекал ровно по часам —
 		// то есть модуль сдавался именно тогда, когда рестарт заведомо ничего не чинит.
-		if netDown.Load() || captchaPending.Load() {
+		if netDown.Load() {
 			deadline = deadline.Add(transportUpPoll)
 		}
 	}
@@ -997,252 +814,15 @@ func resolveV4(req socksRequest, resolver *protectedResolver) (string, error) {
 	return "", fmt.Errorf("no IPv%d address for %s (got %v)", dnsQueryFamilyV4, req.Host, ips)
 }
 
-// handoverer — реакция на событие хоста (§2.8), реализована и yandex.YandexDocsTransport, и
-// oneme.OneMeTransport. Отдельный локальный интерфейс, а не метод на `transport.Transport`: тот
-// живёт в transport.go, который обязан оставаться дословной копией openflux-server (см. этого
-// файла шапку и examples/moduleopenflux/README.md) — добавлять в него что-то модульное нельзя.
+// handoverer — реакция на событие хоста (§2.8), реализована через reconnectHandover.
+// Отдельный локальный интерфейс, а не метод на `transport.Transport`: тот живёт в transport.go,
+// который обязан оставаться дословной копией openflux-server (см. этого файла шапку и
+// examples/moduleopenflux/README.md) — добавлять в него что-то модульное нельзя.
 type handoverer interface{ Handover() }
 
-// captchaMode — §2.11: как модуль разбирается с проверкой Яндекса.
-type captchaMode int
-
-const (
-	captchaAuto captchaMode = iota
-	captchaWebviewOnly
-	captchaOff
-)
-
-func parseCaptchaMode(raw string) captchaMode {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "wv", "webview":
-		return captchaWebviewOnly
-	case "off", "none":
-		return captchaOff
-	default:
-		return captchaAuto
-	}
-}
-
-// captchaSolveModeFor переводит настройку модуля в режим транспорта.
-//
-// ⛔ auto ОБЯЗАН давать Native. Пустое значение (то, что стоит после конструктора) — это Off,
-// а Off означает «капчу не решать»: транспорт вернёт errCaptchaBlocked и в модуле не поднимется
-// вовсе, хост будет перезапускать его каждые readyWaitBudget. Именно так модуль и не подключался.
-func captchaSolveModeFor(mode captchaMode) yandex.CaptchaSolveMode {
-	switch mode {
-	case captchaWebviewOnly:
-		// Проверку решает окно хоста, внутренний PoW не тратим.
-		return yandex.CaptchaSolveModeExternal
-	case captchaOff:
-		return yandex.CaptchaSolveModeOff
-	default:
-		return yandex.CaptchaSolveModeNative
-	}
-}
-
-// cookieUserAgent удалён: UA берётся у транспорта (yandex.BrowserUserAgent), иначе окно и сеть
-// разошлись бы по UA и пропуск не засчитался бы.
-
-// captchaWindowMu — одно окно на капчу: транспорт шлёт событие на каждой неудачной попытке, и
-// без замка хост получил бы пачку окон вместо одного.
-var captchaWindowMu sync.Mutex
-
-// solveCaptchaByWebView открывает окно webview, которое рисует хост (§2.7), и возвращает
-// заголовок `Cookie` для транспорта. Cookie приходят ВКЛЮЧАЯ HttpOnly — ради этого и нужен
-// `collectCookies`: из JS страницы сессионные cookie недоступны, а без них проверка не пройдена.
-//
-// Правило строится по объявленным хостом возможностям (HOST_FEATURES): поле, которого хост не знает,
-// он молча выбрасывает, и тогда окно либо не закроется само (без leavePattern), либо вернётся
-// вовсе без cookie — тихий сбой без единой ошибки.
-//
-// Второй аргумент — `cancelled`: различать «человек закрыл окно» и «окно не дало cookie».
-var hostFeaturesRaw string
-
-func hostFeaturesDeclared() bool { return strings.TrimSpace(hostFeaturesRaw) != "" }
-
-// hostCan — хост может исполнить возможность. Хост, который HOST_FEATURES не присылает вовсе, —
-// старый: он мог поддерживать поле и без объявления, поэтому пробуем, а не отказываем заранее.
-func hostCan(feature string) bool { return !hostFeaturesDeclared() || hostSupports(feature) }
-
-// Запасной путь для хоста без webview.cookies: JS в окне сам отдаёт document.cookie (без HttpOnly)
-// через мост window.antinet, когда страница ушла с проверки.
-const captchaBridgeJS = `(function(){var sent=false;function tick(){if(sent||document.readyState!=="complete")return;` +
-	`if(/showcaptcha|captcha|passport\.yandex/.test(location.href))return;` +
-	`if(window.antinet&&window.antinet.submit){sent=true;window.antinet.submit({cookie:document.cookie,url:location.href});}}` +
-	`setInterval(tick,700);})();`
-
-func cookiesFromBridgeValue(res string) map[string]string {
-	env := actionResultEnvelope(res)
-	var obj map[string]any
-	switch v := env["value"].(type) {
-	case map[string]any:
-		obj = v
-	case string:
-		_ = json.Unmarshal([]byte(v), &obj)
-	}
-	raw, _ := obj["cookie"].(string)
-	jar := map[string]string{}
-	for _, part := range strings.Split(raw, ";") {
-		if name, value, ok := strings.Cut(strings.TrimSpace(part), "="); ok && name != "" {
-			jar[name] = value
-		}
-	}
-	return jar
-}
-
-func solveCaptchaByWebView(profileDir, docURL string) (string, bool) {
-	nativeCookies := hostCan("webview.cookies")
-	bridge := hostCan("webview.bridge")
-	if !nativeCookies && !bridge {
-		declared := hostFeaturesRaw
-		emitLog(ofText.captchaNoHostSupportFmt, declared)
-		return "", false
-	}
-	ids := fmt.Sprintf("of-captcha-%d", time.Now().UnixNano())
-	rule := map[string]any{
-		"type":      "webview",
-		"title":     ofText.captchaWindowTitle,
-		"text":      ofText.captchaWindowText,
-		"url":       docURL,
-		"userAgent": yandex.BrowserUserAgent(),
-	}
-	if nativeCookies {
-		rule["collectCookies"] = true
-	}
-	if bridge {
-		rule["injectJs"] = captchaBridgeJS
-	}
-	if hostCan("webview.leavePattern") {
-		rule["leavePattern"] = []string{"showcaptcha", "passport.yandex"}
-	}
-	if hostCan("webview.doneButton") {
-		rule["doneButton"] = true
-	}
-	if hostCan("webview.loadBudget") {
-		rule["urlTimeoutSec"] = captchaLoadBudgetSec
-	}
-	sent := make([]string, 0, len(rule))
-	for key := range rule {
-		sent = append(sent, key)
-	}
-	sort.Strings(sent)
-	log.Printf("[WBV] opening id=%s url=%s fields=%v hostFeatures=%q", ids, docURL, sent, hostFeaturesRaw)
-	declared := hostFeaturesRaw
-	if !hostFeaturesDeclared() {
-		declared = "-"
-	}
-	emitLog(ofText.captchaOpenedFmt, declared)
-	res, cancelled := runAction(profileDir, ids, rule)
-	if cancelled {
-		log.Printf("[WBV] id=%s cancelled or timed out", ids)
-		return "", true
-	}
-	jar := actionResultCookieJar(res)
-	via := "host cookies"
-	if len(jar) == 0 {
-		jar = cookiesFromBridgeValue(res)
-		via = "bridge"
-	}
-	names := make([]string, 0, len(jar))
-	for name := range jar {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	envKeys := make([]string, 0, 4)
-	for key := range actionResultEnvelope(res) {
-		envKeys = append(envKeys, key)
-	}
-	sort.Strings(envKeys)
-	log.Printf("[WBV] id=%s answered envelope=%v cookies=%d via=%s names=%v", ids, envKeys, len(jar), via, names)
-	emitLog(ofText.captchaAnsweredFmt, len(jar), via)
-	return cookieHeader(jar), false
-}
-
-// cookieHeader собирает заголовок `Cookie` из jar'а «имя → значение». Порядок сортируется, иначе
-// заголовок скакал бы от запуска к запуску (итерация по карте случайна), а Яндекс иногда
-// чувствителен к порядку пар. Значения не экранируются: они уже пришли от хоста готовыми.
-func cookieHeader(jar map[string]string) string {
-	if len(jar) == 0 {
-		return ""
-	}
-	names := make([]string, 0, len(jar))
-	for name := range jar {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	parts := make([]string, 0, len(names))
-	for _, name := range names {
-		parts = append(parts, name+"="+jar[name])
-	}
-	return strings.Join(parts, "; ")
-}
-
-// attachCaptchaSolver подписывает helper'а на события транспорта: мост причин отказа в журнал хоста
-// и, если есть кому отдать cookie, окно проверки.
-//
-// Когда открывать окно. `wv` — сразу на событие проверки. `auto` — только после того, как внутренний
-// PoW не справился, то есть на отказ с причиной captcha_*: событие проверки приходит ДО попытки PoW,
-// и раньше «второе событие в пределах 90 с» не наступало никогда — после неудачи Яндекс-транспорт
-// ждёт captchaCooldown (3 мин), а helper за это время выходит по readyWaitBudget (90 с) и
-// стартует заново с чистым счётчиком, так что окно не открывалось вовсе.
-//
-// provider передаётся ЯВНО, а не достаётся проверкой типа из `trans`: обёртки Transport не поднимают
-// ProvideCookies, и проверка типа на обёртке молча вернула бы false.
-const captchaLoadBudgetSec = 60
-
-const (
-	captchaWindowCooldown = 5 * time.Minute
-	retryReasonCaptcha    = "captcha"
-)
-
-var captchaWindow = solveCaptchaByWebView
-
-var sessionReady atomic.Bool
-
-// Отмена окна на пути подключения — отказ человека (MODULE_API §2.7): выходим, не поднимая туннель,
-// и хост выбирает следующий конфиг; на живой сессии отмена её не рвёт.
-var exitOnCancelledCheck = func() { log.Fatalf("captcha window cancelled by the user before the session was up") }
-
-func attachCaptchaSolver(trans transport.Transport, provider transport.CookieProvider, profileDir string, mode captchaMode) {
-	solve := mode != captchaOff && provider != nil
-	var (
-		mu            sync.Mutex
-		captchaURL    string
-		windowBlocked time.Time
-	)
-
-	openWindow := func() {
-		mu.Lock()
-		docURL, blocked := captchaURL, time.Now().Before(windowBlocked)
-		mu.Unlock()
-		if docURL == "" || blocked || !captchaPending.CompareAndSwap(false, true) {
-			return
-		}
-		go func() {
-			captchaWindowMu.Lock()
-			defer captchaWindowMu.Unlock()
-			jar, cancelled := captchaWindow(profileDir, docURL)
-			captchaPending.Store(false)
-			if cancelled || jar == "" {
-				mu.Lock()
-				windowBlocked = time.Now().Add(captchaWindowCooldown)
-				mu.Unlock()
-				if cancelled {
-					emitLog(ofText.captchaClosedLog)
-					if !sessionReady.Load() {
-						exitOnCancelledCheck()
-					}
-				} else {
-					emitLog(ofText.captchaNoCookiesLog)
-				}
-				return
-			}
-			emitLog(ofText.captchaGotCookiesLog)
-			provider.ProvideCookies(jar)
-			transport.ForceReconnect(trans)
-		}()
-	}
-
+// attachTransportEvents подписывает helper на события транспорта: журнал попыток и статус
+// готовности для хоста.
+func attachTransportEvents(trans transport.Transport) {
 	transport.SetEventCallback(trans, func(code, detail string) {
 		switch code {
 		case transport.EventRetrying:
@@ -1253,27 +833,12 @@ func attachCaptchaSolver(trans transport.Transport, provider transport.CookiePro
 			}
 			emitLog(ofText.attemptFailedFmt, parts[0], parts[2], parts[3], parts[1])
 			emitStatus(statusDegraded, "connection attempt failed: "+parts[2])
-			if solve && strings.Contains(parts[2], retryReasonCaptcha) {
-				openWindow()
-			}
 		case transport.EventConnected:
 			emitLog(ofText.transportUpFmt, detail)
 			emitStatus(statusOK, "transport up")
-		case transport.EventCaptchaRequired:
-			if detail == "" {
-				return
-			}
-			mu.Lock()
-			captchaURL = detail
-			mu.Unlock()
-			if solve && mode == captchaWebviewOnly {
-				openWindow()
-			}
 		}
 	})
 }
-
-var captchaPending atomic.Bool
 
 // parseDNSEvent — разбор события хоста `dns=<ip[,ip...]>` (MODULE_API §2.8). `true` — событие
 // ИМЕННО это; на любом другом возвращает `false`, и вызывающий идёт своим `switch`.

@@ -20,15 +20,12 @@ import (
 	"github.com/p1neappleXpress/OpenFlux/transport/mailru"
 	"github.com/p1neappleXpress/OpenFlux/transport/mts"
 	"github.com/p1neappleXpress/OpenFlux/transport/okrelay"
-	"github.com/p1neappleXpress/OpenFlux/transport/oneme"
 	"github.com/p1neappleXpress/OpenFlux/transport/registry"
 	"github.com/p1neappleXpress/OpenFlux/transport/yandex"
 	"github.com/p1neappleXpress/OpenFlux/utils"
 )
 
 var originalResolver = net.DefaultResolver
-
-// The "oneme" (MAX) transport needs `-ldflags=-checklinkname=0` passed to `gomobile bind` (see build_android_aar.sh) or Go 1.23+'s linker rejects its //go:linkname hook.
 
 type Callback interface {
 	OnStatus(status string) // "connecting" | "connected" | "error:<message>" | "stopped"
@@ -47,14 +44,11 @@ type Protector interface {
 type Config struct {
 	Mode string `json:"mode"` // must be "manual" - see buildTransport
 
-	Transport string `json:"transport"` // "yandex" (default), "volga", "max", "boards", "mailru", "mts", "telemost", "cupsonline", "avito", or "yandex_multistream"
-	DocURL    string `json:"doc_url"`   // yandex, volga
-	MaxToken  string `json:"max_token"` // max: your MAX account's own auth token
-	MaxUID    int64  `json:"max_uid"`   // max: the contact's user ID to place the call to
-
-	DocURLs []string `json:"doc_urls,omitempty"`
+	Transport string `json:"transport"`
+	DocURL    string `json:"doc_url"`
 
 	KeyToken    string `json:"key_token,omitempty"`
+	DionGuests  int    `json:"dion_guests,omitempty"`
 	OKAuthToken string `json:"ok_auth_token,omitempty"`
 	OKCookies   string `json:"ok_cookies,omitempty"`
 
@@ -234,6 +228,20 @@ func ProvideCaptchaCookies(cookieStr string) error {
 	return fmt.Errorf("no tunnel or proxy is running")
 }
 
+const transportStopBudget = 5 * time.Second
+
+func stopTransportBounded(trans transport.Transport, timeout time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		_ = trans.Stop()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+	}
+}
+
 func StopTunnel() error {
 	mu.Lock()
 	s := current
@@ -252,7 +260,7 @@ func StopTunnel() error {
 	close(s.stopStats)
 	s.gw.Close()      // marks it closed and destroys its gvisor stack
 	s.tunFile.Close() // unblocks the gateway's tun read loop
-	s.trans.Stop()
+	stopTransportBounded(s.trans, transportStopBudget)
 	s.tun.Close()
 	return nil
 }
@@ -337,7 +345,7 @@ func StopSocks5Proxy() error {
 	}
 
 	s.server.Stop()
-	s.trans.Stop()
+	stopTransportBounded(s.trans, transportStopBudget)
 	s.tun.Close()
 	return nil
 }
@@ -349,33 +357,9 @@ func buildTransport(cfg Config, transportConfig transport.TransportConfig) (tran
 
 	t := cfg.Transport
 	if t == "" {
-		t = "yandex"
+		return nil, fmt.Errorf("transport is required")
 	}
 	switch t {
-	case "yandex":
-		if cfg.DocURL == "" {
-			return nil, fmt.Errorf("doc_url is required")
-		}
-		yd := yandex.NewYandexDocsTransport(cfg.DocURL, transportConfig)
-		yd.SetCaptchaSolveMode(yandex.CaptchaSolveModeExternal)
-		return wrapYandex(yd, cfg, -1), nil
-	case "volga":
-		if cfg.DocURL == "" {
-			return nil, fmt.Errorf("doc_url is required")
-		}
-		return wrapGeneric(yandex.NewYandexVolgaTransport(cfg.DocURL, transportConfig), cfg), nil
-	case "max":
-		if cfg.MaxToken == "" || cfg.MaxUID == 0 {
-			return nil, fmt.Errorf("the max transport requires max_token and max_uid")
-		}
-		return wrapGeneric(oneme.NewOneMeTransport(false, cfg.MaxToken, cfg.MaxUID, transportConfig), cfg), nil
-	case "boards":
-		if cfg.DocURL == "" {
-			return nil, fmt.Errorf("doc_url is required")
-		}
-		boards := yandex.NewBoardsTransport(cfg.DocURL, transportConfig)
-		boards.SetCaptchaSolveMode(yandex.CaptchaSolveModeExternal)
-		return wrapBoardsBatched(boards, cfg), nil
 	case "mailru":
 		if cfg.DocURL == "" {
 			return nil, fmt.Errorf("doc_url is required")
@@ -401,15 +385,22 @@ func buildTransport(cfg Config, transportConfig transport.TransportConfig) (tran
 			return cupsonline.NewCupsonlineTransport(cfg.DocURL, transportConfig, true)
 		}, func(inner transport.Transport) transport.Transport { return wrapBatched(inner, cfg) }), nil
 	case "script":
-		st, err := openPackage(cfg, cfg.ScriptID)
-		if err != nil {
-			return nil, err
-		}
 		if cfg.ScriptID == "dion" {
 			if cfg.E2EEncryption || strings.TrimSpace(cfg.DocURL) == "" {
 				return nil, fmt.Errorf("dion requires a room link and does not support e2e_encryption")
 			}
-			return transport.NewBatchedTransport(st), nil
+			ov, _, err := dionGuestOverlay(cfg)
+			if err != nil {
+				return nil, err
+			}
+			if ov == nil {
+				return nil, fmt.Errorf("the dion transport is not installed: refresh the transport catalog in the settings")
+			}
+			return transport.NewBatchedTransport(ov), nil
+		}
+		st, err := openPackage(cfg, cfg.ScriptID)
+		if err != nil {
+			return nil, err
 		}
 		return wrapGeneric(st, cfg), nil
 	case "avito":
@@ -427,7 +418,33 @@ func buildTransport(cfg Config, transportConfig transport.TransportConfig) (tran
 				return nil, fmt.Errorf("dion: doc_url is required")
 			}
 			cfg.DocURL = room
-			return withOverlay(cfg, t, func() transport.Transport { return dion.NewTransport(room, transportConfig, false) }, func(inner transport.Transport) transport.Transport { return transport.NewBatchedTransport(inner) }), nil
+			params := map[string]interface{}{"guests": cfg.DionGuests}
+			if _, err := dion.OptionsFromParams(params); err != nil {
+				return nil, err
+			}
+			ov, version, err := dionGuestOverlay(cfg)
+			if err != nil {
+				return nil, err
+			}
+			if ov == nil {
+				inner, err := dion.NewClientTransport(room, transportConfig, params, false)
+				if err != nil {
+					return nil, err
+				}
+				return transport.NewBatchedTransport(inner), nil
+			}
+			utils.Infof("[SCRIPTS] dion %s is used instead of the built-in transport", version)
+			return transport.NewFallbackTransport(transport.NewBatchedTransport(ov), func() transport.Transport {
+				inner, err := dion.NewClientTransport(room, transportConfig, params, false)
+				if err != nil {
+					return &dionStartErrorTransport{err: err}
+				}
+				return transport.NewBatchedTransport(inner)
+			}, overlayConnectIn, func(builtinConnected bool) {
+				if builtinConnected {
+					recordOverlayFailure(cfg.ScriptsDir, "dion", version)
+				}
+			}), nil
 		}
 		return registry.NewBatchedConference(t, cfg.DocURL, registry.Options{Base: transportConfig})
 	case "telemost":
@@ -449,19 +466,11 @@ func buildTransport(cfg Config, transportConfig transport.TransportConfig) (tran
 			cookies, auth = auth, ""
 		}
 		return okrelay.NewClientWithAuth(cfg.DocURL, relay, cfg.KeyToken, auth, cookies, transportConfig), nil
-	case "yandex_multistream":
-		if len(cfg.DocURLs) < 2 {
-			return nil, fmt.Errorf("yandex_multistream requires at least 2 doc_urls")
-		}
-		streams := make([]transport.Transport, len(cfg.DocURLs))
-		for i, url := range cfg.DocURLs {
-			yd := yandex.NewYandexDocsTransport(url, transportConfig)
-			yd.SetCaptchaSolveMode(yandex.CaptchaSolveModeExternal)
-			streams[i] = wrapYandex(yd, cfg, i)
-		}
-		return transport.NewMultiStreamTransport(streams), nil
 	default:
-		return packageOnlyTransport(cfg, t)
+		if t == "bitrix" || t == "pruffme" {
+			return packageOnlyTransport(cfg, t)
+		}
+		return nil, fmt.Errorf("unknown transport type %q", t)
 	}
 }
 
@@ -478,32 +487,11 @@ func okRelayFromURL(raw string) string {
 	return strings.TrimSpace(v)
 }
 
-// wrapYandex: yd manages its own compression/encryption internally (see EnableSelfCompression/EnableEncryptedSelfCompression) rather than being wrapped externally - never worse, and better once the peer proves it too.
-func wrapYandex(yd *yandex.YandexDocsTransport, cfg Config, streamIdx int) transport.Transport {
-	if !cfg.E2EEncryption || cfg.KeyToken == "" {
-		yd.EnableSelfCompression()
-		return yd
-	}
-	if streamIdx >= 0 {
-		yd.EnableEncryptedSelfCompressionForStream(cfg.KeyToken, false, streamIdx)
-	} else {
-		yd.EnableEncryptedSelfCompression(cfg.KeyToken, false)
-	}
-	return yd
-}
-
 func wrapGeneric(inner transport.Transport, cfg Config) transport.Transport {
 	if cfg.E2EEncryption && cfg.KeyToken != "" {
 		inner = transport.NewTokenEncryptedTransport(inner, cfg.KeyToken, false)
 	}
 	return transport.NewCompressedTransport(inner)
-}
-
-func wrapBoardsBatched(inner transport.Transport, cfg Config) transport.Transport {
-	if cfg.E2EEncryption && cfg.KeyToken != "" {
-		inner = transport.NewTokenEncryptedTransport(inner, cfg.KeyToken, false)
-	}
-	return yandex.NewBoardsBatched(inner)
 }
 
 func wrapBatched(inner transport.Transport, cfg Config) transport.Transport {
@@ -538,6 +526,15 @@ func notify(cb Callback, status string) {
 		cb.OnStatus(status)
 	}
 }
+
+type dionStartErrorTransport struct{ err error }
+
+func (e *dionStartErrorTransport) Start() error                    { return e.err }
+func (e *dionStartErrorTransport) Stop() error                     { return nil }
+func (e *dionStartErrorTransport) Send([]byte) error               { return e.err }
+func (e *dionStartErrorTransport) Receive(func([]byte))            {}
+func (e *dionStartErrorTransport) IsConnected() bool               { return false }
+func (e *dionStartErrorTransport) Stats() transport.TransportStats { return transport.TransportStats{} }
 
 func fail(cb Callback, err error) error {
 	notify(cb, "error:"+err.Error())
