@@ -53,7 +53,7 @@ Zero platform `#ifdef`/build tags live inside the module itself: `shared/{entry,
 
 ## Upstream source and local deltas
 
-Sourced from public [openflux-server](https://github.com/wlruscfd/openflux-server) (`r3/public-wave-a`, `d031a60d0866f448e31ce7b71fe919746d79ee3a`). Vendored files are copied byte-for-byte with original comments; module logic stays in `cmd/helper/`. Only four paths intentionally diverge:
+Sourced from public [openflux-server](https://github.com/wlruscfd/openflux-server) (`main`, `d031a60d0866f448e31ce7b71fe919746d79ee3a`). Vendored files are copied byte-for-byte with original comments; module logic stays in `cmd/helper/`. Only four paths intentionally diverge:
 
 - `cmd/helper/{main.go,scriptfetch.go,link_test.go}`: module entry, `transport.SetProtector(...)`, and host-supplied DNS resolver (`net.DefaultResolver` override so helper traffic avoids the VPN TUN loop).
 - `native/openflux/transport/cupsonline/cupsonline.go`: subject/dial-hint + `transport.ReportDial` on room errors.

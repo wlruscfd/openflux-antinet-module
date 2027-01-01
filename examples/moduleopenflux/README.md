@@ -63,7 +63,7 @@ Android-приложение форка, кнопка «Поделиться п�
 ## Откуда берётся вендорный код
 
 Источник — **[openflux-server](https://github.com/wlruscfd/openflux-server)** (публичный срез
-`r3/public-wave-a`, ревизия `d031a60d0866f448e31ce7b71fe919746d79ee3a`). Модуль берёт выборку
+`main`, ревизия `d031a60d0866f448e31ce7b71fe919746d79ee3a`). Модуль берёт выборку
 файлов, уже лежащих в `native/openflux`: новые файлы апстрима бамп не приносит автоматически.
 В 1.6.2 сознательно добавлены новые файлы публичного среза, нужные ядру: `transport/dion/options.go`,
 `transport/dion/multi.go`, миграция `controlplane/internal/db/migrations/0015_remove_obsolete_transports.sql`
